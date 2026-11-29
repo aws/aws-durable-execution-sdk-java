@@ -155,7 +155,7 @@ class ReplayModeAfterSuspensionTest {
     }
 
     @Test
-    void childAwaitingParentCallback_resumesOnlyChildLogging() {
+    void childAwaitingParentCallback_resumesChildAndParentLogging() {
         var messages = new ArrayList<String>();
         var delegate = recordingLogger(messages);
         var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
@@ -176,7 +176,7 @@ class ReplayModeAfterSuspensionTest {
         assertEquals(List.of("child before callback"), messages);
         runner.completeCallback(runner.getCallbackId("approval"), "\"ok\"");
         assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
-        assertEquals(List.of("child before callback", "child after callback"), messages);
+        assertEquals(List.of("child before callback", "child after callback", "parent after child"), messages);
     }
 
     private static Logger recordingLogger(List<String> messages) {
