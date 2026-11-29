@@ -112,8 +112,9 @@ class ReplayModeAfterSuspensionTest {
     void childContextWaitCompletedDuringSuspension_childLogsReachTheLogger() {
         var messages = new ArrayList<String>();
         var delegate = recordingLogger(messages);
-        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> ctx.runInChildContext(
-                "child", String.class, child -> {
+        var runner = LocalDurableTestRunner.create(
+                String.class,
+                (input, ctx) -> ctx.runInChildContext("child", String.class, child -> {
                     var logger = child.getLogger(delegate);
                     logger.info("child before wait");
                     child.wait("pause", Duration.ofSeconds(1));
@@ -151,6 +152,31 @@ class ReplayModeAfterSuspensionTest {
         runner.advanceTime();
         assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
         assertEquals(List.of("branch before wait", "branch after wait"), messages);
+    }
+
+    @Test
+    void childAwaitingParentCallback_resumesOnlyChildLogging() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            var callback = ctx.createCallback("approval", String.class);
+            var result = ctx.runInChildContext("child", String.class, child -> {
+                child.step("before", String.class, s -> "done");
+                var logger = child.getLogger(delegate);
+                logger.info("child before callback");
+                var value = callback.get();
+                logger.info("child after callback");
+                return value;
+            });
+            ctx.getLogger(delegate).info("parent after child");
+            return result;
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        assertEquals(List.of("child before callback"), messages);
+        runner.completeCallback(runner.getCallbackId("approval"), "\"ok\"");
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("child before callback", "child after callback"), messages);
     }
 
     private static Logger recordingLogger(List<String> messages) {
