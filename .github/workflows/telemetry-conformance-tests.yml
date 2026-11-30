@@ -45,7 +45,7 @@ jobs:
     # The pinned SHA also selects the runner and telemetry-extension revision the shared
     # workflow installs, so it must be reachable from a branch. It is the merge commit of
     # aws-durable-execution-conformance-tests PR #185 on that repository's main branch.
-    uses: aws/aws-durable-execution-conformance-tests/.github/workflows/telemetry-suite.yml@30915949a9f08023f6227357338d3a7cf1495313
+    uses: aws/aws-durable-execution-conformance-tests/.github/workflows/telemetry-suite.yml@db296f5bc6b8b7d5b05071b3a34f453897fdb96d
     with:
       language: java
       resource_prefix: java
