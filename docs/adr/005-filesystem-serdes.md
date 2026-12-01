@@ -30,7 +30,8 @@ Entity IDs are `operation/<operation-id>/result`,
 `operation/<operation-id>/invoke-payload`. Polling state shares the result identity;
 retries and polling can serialize more than one value for an identity. External
 callback/invoke results can have a different producer identity from their consumer.
-References must therefore be self-contained and remain readable after later writes.
+Readers therefore rebuild the file path from the consumer's own context and ignore
+the envelope's file path, so a reference cannot name another file.
 
 Include `FileSystemSerDes` and its storage/path options in the main
 `aws-durable-execution-sdk-java` artifact under
@@ -44,11 +45,12 @@ The filesystem serializer wraps a configurable delegate, supports `ALWAYS` and
 the complete inline UTF-8 JSON envelope against 255 KiB. File/preview envelopes
 must meet the same limit. Null serialized values remain null.
 
-Every write uses a unique immutable file under the execution directory. The write
-and local flush must succeed before its pointer is returned. This preserves older
-checkpoints if a subsequent polling/retry write succeeds but its checkpoint does
-not. Ordinary exceptions trigger cleanup of unpublished files; crashes may leave
-orphans. No successful payload file is deleted automatically.
+Each entity has one file under the execution directory, named from the entity ID,
+matching the JavaScript and Python SDKs. A later write to the same entity replaces
+the file (last write wins), so an older checkpoint reads the newer value. The write
+and local flush must succeed before its pointer is returned. A failed write never
+deletes the file, but one that fails partway can leave it partial or empty. No payload file is deleted
+automatically.
 
 Filesystem SerDes is configured per operation, matching .NET. Context-free calls
 fail clearly. Global Lambda input/output and the internal durable protocol envelope
@@ -62,11 +64,12 @@ arrange compatible envelopes and shared storage on both sides of those boundarie
   thread affinity. No inheritance-based thread-local propagation is needed.
 - Filesystem I/O stays synchronous, consistent with the existing SerDes contract.
   Delegate encoding still materializes a string in memory.
-- Immutable files preserve replay but require external retention and cleanup.
+- Last write wins: a retried or polled entity replaces its earlier value, and files
+  need external retention and cleanup.
 - Mounted storage must survive execution-environment replacement. `/tmp` cannot
   do this; delayed mount synchronization can also lose recent writes.
-- The application controls the mount. Path confinement and symlink checks protect
-  against malformed references but do not sandbox another process with mount access.
+- The application controls the mount. Rebuilding the path and the symlink checks protect
+  against forged references but do not sandbox another process with mount access.
 - Filesystem serialization uses the existing SDK build, coverage, and publication.
   Unit tests live in `sdk`; local-runner integration tests live in
   `sdk-integration-tests`. No module or third-party library is added.
@@ -81,9 +84,10 @@ A separate `PayloadOffloader`, dedicated executors, deserialization caches, and
 serializer retry decorators may be useful independently. They are not required for
 the per-operation filesystem feature and would expand its API and runtime scope.
 
-Overwriting one file per entity uses less storage but can corrupt an older
-checkpoint when a write succeeds and checkpoint publication fails. Immutable
-references are required instead.
+A unique file per write keeps older checkpoints readable when a write succeeds and
+checkpoint publication fails, but it uses more storage and differs from the
+JavaScript and Python SDKs. One file per entity was chosen instead, and last write
+wins.
 
 See the [filesystem serialization guide](../advanced/filesystem-serdes.md) for
 configuration, wire format, storage lifetime, and validation.

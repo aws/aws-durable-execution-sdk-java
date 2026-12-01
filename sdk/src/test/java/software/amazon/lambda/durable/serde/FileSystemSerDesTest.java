@@ -3,11 +3,13 @@
 package software.amazon.lambda.durable.serde;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -25,6 +27,9 @@ class FileSystemSerDesTest {
     private static final SerDesContext CONTEXT = new SerDesContext(
             "arn:aws:lambda:us-east-1:123456789012:function:test:1/durable-execution/order/invocation",
             "operation/1/result");
+    private static final SerDesContext OTHER_EXECUTION = new SerDesContext(
+            "arn:aws:lambda:us-east-1:123456789012:function:test:1/durable-execution/other/invocation",
+            "operation/1/result");
     private static final TypeToken<String> STRING = TypeToken.get(String.class);
     private static final ObjectMapper JSON = new ObjectMapper();
 
@@ -33,16 +38,27 @@ class FileSystemSerDesTest {
 
     @ParameterizedTest
     @EnumSource(FileSystemPathEncoding.class)
-    void roundTripsGenericValuesAndKeepsEarlierReferencesReadable(FileSystemPathEncoding encoding) throws Exception {
+    void roundTripsGenericValues(FileSystemPathEncoding encoding) throws Exception {
         var serDes = FileSystemSerDes.builder(directory).pathEncoding(encoding).build();
-        var first = serDes.serialize(List.of("first", "日本語"), CONTEXT);
-        var second = serDes.serialize(List.of("second"), CONTEXT);
+        var envelope = serDes.serialize(List.of("first", "日本語"), CONTEXT);
         var type = new TypeToken<List<String>>() {};
-        assertEquals(List.of("first", "日本語"), serDes.deserialize(first, type, CONTEXT));
-        assertEquals(List.of("second"), serDes.deserialize(second, type, CONTEXT));
-        assertNotEquals(file(first), file(second));
-        assertEquals("[\"first\",\"日本語\"]", Files.readString(file(first)));
-        assertTrue(file(first).isAbsolute());
+        assertEquals(List.of("first", "日本語"), serDes.deserialize(envelope, type, CONTEXT));
+        assertEquals("[\"first\",\"日本語\"]", Files.readString(file(envelope)));
+        assertTrue(file(envelope).isAbsolute());
+    }
+
+    @ParameterizedTest
+    @EnumSource(FileSystemPathEncoding.class)
+    void secondWriteOverwritesTheFirst(FileSystemPathEncoding encoding) throws Exception {
+        var serDes = FileSystemSerDes.builder(directory).pathEncoding(encoding).build();
+        var first = serDes.serialize("first", CONTEXT);
+        var second = serDes.serialize("second", CONTEXT);
+        assertEquals(file(first), file(second));
+        assertEquals("second", serDes.deserialize(second, STRING, CONTEXT));
+        assertEquals("second", serDes.deserialize(first, STRING, CONTEXT));
+        try (var files = Files.walk(directory)) {
+            assertEquals(1, files.filter(Files::isRegularFile).count());
+        }
     }
 
     @Test
@@ -115,14 +131,13 @@ class FileSystemSerDesTest {
     }
 
     @Test
-    void rejectsOversizedPreviewAndRemovesUnpublishedFile() throws Exception {
+    void rejectsOversizedPreviewAndKeepsEarlierFile() throws Exception {
         var serDes = FileSystemSerDes.builder(directory)
-                .previewGenerator(value -> Map.of("large", "x".repeat(256 * 1024)))
+                .previewGenerator(value -> Map.of("large", "big".equals(value) ? "x".repeat(256 * 1024) : "x"))
                 .build();
-        assertThrows(SerDesException.class, () -> serDes.serialize("value", CONTEXT));
-        try (var files = Files.walk(directory)) {
-            assertEquals(0, files.filter(Files::isRegularFile).count());
-        }
+        var first = serDes.serialize("small", CONTEXT);
+        assertThrows(SerDesException.class, () -> serDes.serialize("big", CONTEXT));
+        assertEquals("small", serDes.deserialize(first, STRING, CONTEXT));
     }
 
     @ParameterizedTest
@@ -168,17 +183,19 @@ class FileSystemSerDesTest {
     }
 
     @Test
-    void rejectsPathsOutsideBaseAndMissingFiles() throws Exception {
+    void ignoresEnvelopePathsAndRejectsMissingFiles() throws Exception {
         var base = directory.resolve("payloads");
         var serDes = FileSystemSerDes.builder(base).build();
         var outside = Files.writeString(directory.resolve("outside.json"), "\"outside\"");
-        for (var path : List.of(outside, base.resolve("../outside.json"), Path.of("relative.json"))) {
-            var envelope = JSON.writeValueAsString(Map.of("file", path.toString()));
-            assertThrows(SerDesException.class, () -> serDes.deserialize(envelope, STRING, CONTEXT));
+        var paths = List.of(outside.toString(), base.resolve("../outside.json").toString(), "relative.json");
+        for (var path : paths) {
+            var error = assertThrows(SerDesException.class, () -> serDes.deserialize(envelope(path), STRING, CONTEXT));
+            assertInstanceOf(IOException.class, error.getCause());
         }
-        var envelope = serDes.serialize("value", CONTEXT);
-        Files.delete(file(envelope));
-        var error = assertThrows(SerDesException.class, () -> serDes.deserialize(envelope, STRING, CONTEXT));
+        var own = serDes.serialize("self", CONTEXT);
+        for (var path : paths) assertEquals("self", serDes.deserialize(envelope(path), STRING, CONTEXT));
+        Files.delete(file(own));
+        var error = assertThrows(SerDesException.class, () -> serDes.deserialize(own, STRING, CONTEXT));
         assertInstanceOf(IOException.class, error.getCause());
     }
 
@@ -196,6 +213,30 @@ class FileSystemSerDesTest {
         Files.createSymbolicLink(base.resolve("execution"), directory);
         var other = FileSystemSerDes.builder(base).build();
         assertThrows(SerDesException.class, () -> other.serialize("value", new SerDesContext("execution", "entity")));
+    }
+
+    @Test
+    void createsFilesWithOwnerOnlyPermissions() throws Exception {
+        assumeTrue(directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
+        var serDes = FileSystemSerDes.builder(directory).build();
+        var path = file(serDes.serialize("value", CONTEXT));
+        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(path));
+    }
+
+    @Test
+    void rejectsSymlinkAtTheEntityFileOnOverwrite() throws Exception {
+        var serDes = FileSystemSerDes.builder(directory).build();
+        var path = file(serDes.serialize("value", CONTEXT));
+        var other = Files.writeString(directory.resolve("other.json"), "\"other\"");
+        Files.delete(path);
+        Files.createSymbolicLink(path, other);
+        assertThrows(SerDesException.class, () -> serDes.serialize("new", CONTEXT));
+        assertEquals("\"other\"", Files.readString(other));
+        var missing = directory.resolve("missing.json");
+        Files.delete(path);
+        Files.createSymbolicLink(path, missing);
+        assertThrows(SerDesException.class, () -> serDes.serialize("new", CONTEXT));
+        assertFalse(Files.exists(missing));
     }
 
     @Test
@@ -224,20 +265,41 @@ class FileSystemSerDesTest {
         var executor = Executors.newFixedThreadPool(4);
         try {
             var tasks = new ArrayList<Callable<String>>();
+            var contexts = new ArrayList<SerDesContext>();
             for (int i = 0; i < 16; i++) {
                 var value = "value-" + i;
-                tasks.add(() -> serDes.serialize(value, context));
+                var entity = new SerDesContext(context.durableExecutionArn(), context.entityId() + i);
+                contexts.add(entity);
+                tasks.add(() -> serDes.serialize(value, entity));
             }
             var results = executor.invokeAll(tasks);
             for (int i = 0; i < results.size(); i++) {
                 var envelope = results.get(i).get();
-                assertEquals("value-" + i, serDes.deserialize(envelope, STRING, context));
+                assertEquals("value-" + i, serDes.deserialize(envelope, STRING, contexts.get(i)));
                 assertEquals(
                         64, file(envelope).getParent().getFileName().toString().length());
             }
         } finally {
             executor.shutdownNow();
         }
+    }
+
+    @ParameterizedTest
+    @EnumSource(FileSystemPathEncoding.class)
+    void readsOwnFileWhenEnvelopePointsToAnotherExecutionOrEntity(FileSystemPathEncoding encoding) throws Exception {
+        var serDes = FileSystemSerDes.builder(directory).pathEncoding(encoding).build();
+        var otherEntity = new SerDesContext(CONTEXT.durableExecutionArn(), "operation/2/result");
+        for (var other : List.of(OTHER_EXECUTION, otherEntity)) {
+            var otherEnvelope = serDes.serialize("other", other);
+            assertThrows(SerDesException.class, () -> serDes.deserialize(otherEnvelope, STRING, CONTEXT));
+            var own = file(serDes.serialize("self", CONTEXT));
+            assertEquals("self", serDes.deserialize(otherEnvelope, STRING, CONTEXT));
+            Files.delete(own);
+        }
+    }
+
+    private static String envelope(String file) throws Exception {
+        return JSON.writeValueAsString(Map.of("file", file));
     }
 
     private static Path file(String envelope) throws Exception {
