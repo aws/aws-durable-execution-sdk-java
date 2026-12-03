@@ -12,6 +12,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Function;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.lambda.model.ContextDetails;
 import software.amazon.awssdk.services.lambda.model.ErrorObject;
 import software.amazon.awssdk.services.lambda.model.Operation;
@@ -24,6 +26,7 @@ import software.amazon.lambda.durable.TestUtils;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.config.ParallelConfig;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
+import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.ChildContextFailedException;
 import software.amazon.lambda.durable.exception.NonDeterministicExecutionException;
@@ -291,6 +294,43 @@ class ChildContextOperationTest {
         assertTrue(functionCalled.get(), "Function should be re-executed for STARTED replay");
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void consumingResumedChildResultLeavesReplayOnlyIfChildDid(boolean childReplaying) throws Exception {
+        var started = Operation.builder()
+                .id("1")
+                .name("test-context")
+                .type(OperationType.CONTEXT)
+                .subType(OperationSubType.RUN_IN_CHILD_CONTEXT.getValue())
+                .status(OperationStatus.STARTED)
+                .build();
+        var completed = started.toBuilder()
+                .status(OperationStatus.SUCCEEDED)
+                .contextDetails(ContextDetails.builder().result("\"done\"").build())
+                .build();
+        when(executionManager.getOperationAndUpdateReplayState("1")).thenReturn(started, completed);
+        var child = mock(DurableContextImpl.class);
+        when(child.getDurableConfig()).thenReturn(createConfig());
+        when(child.isReplaying()).thenReturn(childReplaying);
+        when(durableContext.createChildContext("1", "test-context", false)).thenReturn(child);
+        var operation = createOperation(ctx -> "done");
+        var consumer = mock(DurableContextImpl.class);
+
+        DurableContextImpl.setCurrentContext(consumer);
+        try {
+            operation.execute();
+            operation.getRunningUserHandler().get(5, TimeUnit.SECONDS);
+            operation.onCheckpointComplete(completed);
+            verify(consumer, never()).setExecutionMode();
+
+            assertEquals("done", operation.get());
+            verify(durableContext, never()).setExecutionMode();
+            verify(consumer, times(childReplaying ? 0 : 1)).setExecutionMode();
+        } finally {
+            BaseContext.CONTEXT.remove();
+        }
+    }
+
     // ===== ReplayChildren path =====
 
     /** SUCCEEDED with replayChildren=true re-executes to reconstruct the result. */
@@ -306,7 +346,10 @@ class ChildContextOperationTest {
                         .contextDetails(
                                 ContextDetails.builder().replayChildren(true).build())
                         .build());
-        when(executionManager.hasOperationsForContext("1")).thenReturn(false);
+        var child = mock(DurableContextImpl.class);
+        when(child.getDurableConfig()).thenReturn(createConfig());
+        when(durableContext.createChildContext("1", "test-context", false)).thenReturn(child);
+        var consumer = mock(DurableContextImpl.class);
 
         var functionCalled = new AtomicBoolean(false);
         var operation = createOperation(ctx -> {
@@ -314,11 +357,16 @@ class ChildContextOperationTest {
             return "reconstructed-value";
         });
 
-        operation.execute();
-
-        // Give the executor thread time to run
-        Thread.sleep(100);
-        assertTrue(functionCalled.get(), "Function should be re-executed for replayChildren path");
+        DurableContextImpl.setCurrentContext(consumer);
+        try {
+            operation.execute();
+            operation.getRunningUserHandler().get(5, TimeUnit.SECONDS);
+            assertEquals("reconstructed-value", operation.get());
+            assertTrue(functionCalled.get(), "Function should be re-executed for replayChildren path");
+            verify(consumer, never()).setExecutionMode();
+        } finally {
+            BaseContext.CONTEXT.remove();
+        }
     }
 
     // ===== Non-deterministic detection =====

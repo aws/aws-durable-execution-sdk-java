@@ -4,6 +4,8 @@ package software.amazon.lambda.durable.operation;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import java.time.Duration;
@@ -12,11 +14,14 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.awssdk.services.lambda.model.*;
 import software.amazon.lambda.durable.DurableConfig;
 import software.amazon.lambda.durable.TestUtils;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.config.CallbackConfig;
+import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.CallbackFailedException;
 import software.amazon.lambda.durable.exception.CallbackTimeoutException;
@@ -83,6 +88,11 @@ class CallbackOperationTest {
     }
 
     private ExecutionManager createExecutionManager(List<Operation> initialOperations) {
+        return createExecutionManager(initialOperations, List.of());
+    }
+
+    private ExecutionManager createExecutionManager(
+            List<Operation> initialOperations, List<String> updatedOperationIds) {
         var client = TestUtils.createMockClient();
         var operations = new ArrayList<Operation>();
         operations.add(Operation.builder()
@@ -94,7 +104,7 @@ class CallbackOperationTest {
         var initialState =
                 CheckpointUpdatedExecutionState.builder().operations(operations).build();
         var executionManager = new ExecutionManager(
-                new DurableExecutionInput(EXECUTION_ARN, "test-token", initialState),
+                new DurableExecutionInput(EXECUTION_ARN, "test-token", initialState, updatedOperationIds),
                 DurableConfig.builder().withDurableExecutionClient(client).build(),
                 null);
         executionManager.setCurrentThreadContext(new ThreadContext("Root", ThreadType.CONTEXT));
@@ -189,6 +199,46 @@ class CallbackOperationTest {
         var result = operation.get();
 
         assertEquals("approved", result);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void replayedCallbackChangesOnlyConsumerModeWhenUpdated(boolean updatedSinceLastInvocation) {
+        var existingCallback = Operation.builder()
+                .id(OPERATION_ID)
+                .name(OPERATION_NAME)
+                .type(OperationType.CALLBACK)
+                .subType(OperationSubType.CALLBACK.getValue())
+                .status(OperationStatus.SUCCEEDED)
+                .callbackDetails(CallbackDetails.builder()
+                        .callbackId("callback-id")
+                        .result("\"approved\"")
+                        .build())
+                .build();
+        var executionManager = createExecutionManager(
+                List.of(existingCallback), updatedSinceLastInvocation ? List.of(OPERATION_ID) : List.of());
+        when(durableContext.getExecutionManager()).thenReturn(executionManager);
+        when(durableContext.isReplaying()).thenReturn(true);
+        var consumer = mock(DurableContextImpl.class);
+        var operation = new CallbackOperation<>(
+                OPERATION_IDENTIFIER,
+                TypeToken.get(String.class),
+                CallbackConfig.builder().serDes(new JacksonSerDes()).build(),
+                durableContext);
+        operation.execute();
+
+        DurableContextImpl.setCurrentContext(consumer);
+        try {
+            assertEquals("approved", operation.get());
+            verify(durableContext, never()).setExecutionMode();
+            if (updatedSinceLastInvocation) {
+                verify(consumer).setExecutionMode();
+            } else {
+                verify(consumer, never()).setExecutionMode();
+            }
+        } finally {
+            BaseContext.CONTEXT.remove();
+        }
     }
 
     @Test

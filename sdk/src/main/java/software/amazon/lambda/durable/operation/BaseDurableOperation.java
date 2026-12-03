@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.lambda.model.OperationStatus;
 import software.amazon.awssdk.services.lambda.model.OperationType;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableFuture;
+import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.DurableOperationException;
 import software.amazon.lambda.durable.exception.IllegalDurableOperationException;
@@ -260,6 +261,12 @@ public abstract class BaseDurableOperation {
             if (op == null) {
                 throw terminateExecutionWithIllegalDurableOperationException(
                         String.format("%s operation not found: %s", getType(), getOperationId()));
+            }
+            // The consuming context can differ from the operation's owner when a future crosses contexts.
+            if (replayCompletedOperation.get()
+                    && executionManager.isOperationUpdatedSinceLastInvocation(getOperationId())
+                    && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
+                consumer.setExecutionMode();
             }
             return op;
         }
