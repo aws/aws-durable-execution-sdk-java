@@ -126,7 +126,6 @@ it, then returns its pointer. A later write for the same execution and entity
 replaces the file (last write wins), so an earlier envelope reads the newer value.
 For example, if a polling state is written but its checkpoint then fails, replay
 reads that newer state. Concurrent writes to one entity can leave a torn file.
-New files are created with owner-only permissions where the filesystem supports them.
 A failed write never deletes the file, but one that fails partway can leave it
 partial or empty.
 

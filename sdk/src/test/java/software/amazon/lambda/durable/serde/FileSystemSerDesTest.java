@@ -3,13 +3,11 @@
 package software.amazon.lambda.durable.serde;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -213,14 +211,6 @@ class FileSystemSerDesTest {
         Files.createSymbolicLink(base.resolve("execution"), directory);
         var other = FileSystemSerDes.builder(base).build();
         assertThrows(SerDesException.class, () -> other.serialize("value", new SerDesContext("execution", "entity")));
-    }
-
-    @Test
-    void createsFilesWithOwnerOnlyPermissions() throws Exception {
-        assumeTrue(directory.getFileSystem().supportedFileAttributeViews().contains("posix"));
-        var serDes = FileSystemSerDes.builder(directory).build();
-        var path = file(serDes.serialize("value", CONTEXT));
-        assertEquals(PosixFilePermissions.fromString("rw-------"), Files.getPosixFilePermissions(path));
     }
 
     @Test

@@ -23,14 +23,11 @@ import java.nio.channels.FileChannel;
 import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.attribute.FileAttribute;
-import java.nio.file.attribute.PosixFilePermissions;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.Function;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.exception.SerDesException;
@@ -60,7 +57,6 @@ public final class FileSystemSerDes implements SerDes {
             .enable(JsonParser.Feature.STRICT_DUPLICATE_DETECTION);
 
     private final Path basePath;
-    private final FileAttribute<?>[] ownerOnly;
     private final FileSystemStorageMode storageMode;
     private final FileSystemPathEncoding pathEncoding;
     private final SerDes delegate;
@@ -68,11 +64,6 @@ public final class FileSystemSerDes implements SerDes {
 
     private FileSystemSerDes(Builder builder) {
         basePath = requireNonNull(builder.basePath, "basePath").toAbsolutePath().normalize();
-        ownerOnly = basePath.getFileSystem().supportedFileAttributeViews().contains("posix")
-                ? new FileAttribute<?>[] {
-                    PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"))
-                }
-                : new FileAttribute<?>[0];
         storageMode = requireNonNull(builder.storageMode, "storageMode");
         pathEncoding = requireNonNull(builder.pathEncoding, "pathEncoding");
         delegate = requireNonNull(builder.delegate, "delegate");
@@ -142,9 +133,8 @@ public final class FileSystemSerDes implements SerDes {
         return envelope;
     }
 
-    private void writePayload(Path file, String serialized) throws IOException {
-        try (var channel =
-                FileChannel.open(file, Set.of(CREATE, WRITE, TRUNCATE_EXISTING, NOFOLLOW_LINKS), ownerOnly)) {
+    private static void writePayload(Path file, String serialized) throws IOException {
+        try (var channel = FileChannel.open(file, CREATE, WRITE, TRUNCATE_EXISTING, NOFOLLOW_LINKS)) {
             var buffer = ByteBuffer.wrap(serialized.getBytes(UTF_8));
             while (buffer.hasRemaining()) channel.write(buffer);
             channel.force(true);
