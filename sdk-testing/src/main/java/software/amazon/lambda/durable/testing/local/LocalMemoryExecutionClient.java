@@ -84,6 +84,11 @@ public class LocalMemoryExecutionClient implements DurableExecutionClient {
     }
 
     @Override
+    public void pauseExecution(String arn, String clientToken, String reason) {
+        pause();
+    }
+
+    @Override
     public GetDurableExecutionStateResponse getExecutionState(String arn, String checkpointToken, String marker) {
         // A single page of service-visible state. Checkpoint responses and inspection retain the full store.
         return GetDurableExecutionStateResponse.builder()

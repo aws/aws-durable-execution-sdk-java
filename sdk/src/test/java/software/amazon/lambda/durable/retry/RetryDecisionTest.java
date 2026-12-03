@@ -45,4 +45,21 @@ class RetryDecisionTest {
         assertTrue(retry.toString().contains("10"));
         assertTrue(fail.toString().contains("fail"));
     }
+
+    @Test
+    void testRetryCanPause() {
+        var decision = RetryDecision.retry(Duration.ofSeconds(5), true);
+
+        assertTrue(decision.shouldRetry());
+        assertTrue(decision.shouldPause());
+        assertEquals(Duration.ofSeconds(5), decision.delay());
+        assertTrue(decision.toString().contains("pause"));
+    }
+
+    @Test
+    void testRetryDoesNotPauseByDefault() {
+        assertFalse(RetryDecision.retry(Duration.ofSeconds(5)).shouldPause());
+        assertFalse(RetryDecision.retry(Duration.ofSeconds(5), false).shouldPause());
+        assertFalse(RetryDecision.fail().shouldPause());
+    }
 }

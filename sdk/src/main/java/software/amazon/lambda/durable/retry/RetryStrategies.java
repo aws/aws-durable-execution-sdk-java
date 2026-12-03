@@ -3,6 +3,7 @@
 package software.amazon.lambda.durable.retry;
 
 import java.time.Duration;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.util.ParameterValidator;
 
 /**
@@ -58,6 +59,32 @@ public class RetryStrategies {
      */
     public static RetryStrategy exponentialBackoff(
             int maxAttempts, Duration initialDelay, Duration maxDelay, double backoffRate, JitterStrategy jitter) {
+        return exponentialBackoff(maxAttempts, initialDelay, maxDelay, backoffRate, jitter, 0);
+    }
+
+    /**
+     * Creates an exponential backoff retry strategy that pauses every {@code pauseEvery}-th failed attempt.
+     *
+     * <p>The pause uses the delay and jitter of this strategy. Attempts that do not pause keep the same delay.
+     *
+     * @param maxAttempts Maximum number of attempts (including initial attempt)
+     * @param initialDelay Initial delay before first retry
+     * @param maxDelay Maximum delay between retries
+     * @param backoffRate Multiplier for exponential backoff
+     * @param jitter Jitter strategy to apply to delays
+     * @param pauseEvery pause on attempts divisible by this value; 0 or negative never pauses
+     * @return RetryStrategy implementing exponential backoff with jitter and pause
+     * @apiNote <b>Experimental.</b> This API is experimental and may be changed or removed in future releases without a
+     *     major-version bump.
+     */
+    @Experimental
+    public static RetryStrategy exponentialBackoff(
+            int maxAttempts,
+            Duration initialDelay,
+            Duration maxDelay,
+            double backoffRate,
+            JitterStrategy jitter,
+            int pauseEvery) {
 
         if (maxAttempts <= 0) {
             throw new IllegalArgumentException("maxAttempts must be positive");
@@ -87,7 +114,7 @@ public class RetryStrategies {
             // Same rounding logic as TS SDK: https://tinyurl.com/4ntxsefu
             long finalDelaySeconds = Math.max(1, Math.round(delayWithJitter));
 
-            return RetryDecision.retry(Duration.ofSeconds(finalDelaySeconds));
+            return withPauseEvery(Duration.ofSeconds(finalDelaySeconds), pauseEvery, attempt);
         };
     }
 
@@ -102,6 +129,23 @@ public class RetryStrategies {
      * @return RetryStrategy implementing linear backoff
      */
     public static RetryStrategy linearBackoff(int maxAttempts, Duration initialDelay, Duration increment) {
+        return linearBackoff(maxAttempts, initialDelay, increment, 0);
+    }
+
+    /**
+     * Creates a linear backoff retry strategy that pauses every {@code pauseEvery}-th failed attempt.
+     *
+     * @param maxAttempts Maximum number of attempts (including initial attempt)
+     * @param initialDelay Initial delay before first retry
+     * @param increment Amount to add to the delay after each retry attempt
+     * @param pauseEvery pause on attempts divisible by this value; 0 or negative never pauses
+     * @return RetryStrategy implementing linear backoff with pause
+     * @apiNote <b>Experimental.</b> This API is experimental and may be changed or removed in future releases without a
+     *     major-version bump.
+     */
+    @Experimental
+    public static RetryStrategy linearBackoff(
+            int maxAttempts, Duration initialDelay, Duration increment, int pauseEvery) {
         if (maxAttempts <= 0) {
             throw new IllegalArgumentException("maxAttempts must be positive");
         }
@@ -114,7 +158,7 @@ public class RetryStrategies {
             }
 
             var delay = initialDelay.plus(increment.multipliedBy(attempt - 1));
-            return RetryDecision.retry(delay);
+            return withPauseEvery(delay, pauseEvery, attempt);
         };
     }
 
@@ -132,6 +176,30 @@ public class RetryStrategies {
      */
     public static RetryStrategy linearBackoff(
             int maxAttempts, Duration initialDelay, Duration maxDelay, Duration increment, JitterStrategy jitter) {
+        return linearBackoff(maxAttempts, initialDelay, maxDelay, increment, jitter, 0);
+    }
+
+    /**
+     * Creates a linear backoff retry strategy with jitter that pauses every {@code pauseEvery}-th failed attempt.
+     *
+     * @param maxAttempts Maximum number of attempts (including initial attempt)
+     * @param initialDelay Initial delay before first retry
+     * @param maxDelay Maximum delay between retries
+     * @param increment Amount to add to the delay after each retry attempt
+     * @param jitter Jitter strategy to apply to delays
+     * @param pauseEvery pause on attempts divisible by this value; 0 or negative never pauses
+     * @return RetryStrategy implementing linear backoff with jitter and pause
+     * @apiNote <b>Experimental.</b> This API is experimental and may be changed or removed in future releases without a
+     *     major-version bump.
+     */
+    @Experimental
+    public static RetryStrategy linearBackoff(
+            int maxAttempts,
+            Duration initialDelay,
+            Duration maxDelay,
+            Duration increment,
+            JitterStrategy jitter,
+            int pauseEvery) {
         if (maxAttempts <= 0) {
             throw new IllegalArgumentException("maxAttempts must be positive");
         }
@@ -149,13 +217,13 @@ public class RetryStrategies {
 
             var baseDelay = calculateCappedLinearDelay(initialDelay, maxDelay, increment, attempt);
             if (jitter == JitterStrategy.NONE) {
-                return RetryDecision.retry(baseDelay);
+                return withPauseEvery(baseDelay, pauseEvery, attempt);
             }
 
             var delayWithJitter = jitter.apply(baseDelay.toSeconds());
             var finalDelaySeconds = Math.max(1, Math.round(delayWithJitter));
 
-            return RetryDecision.retry(Duration.ofSeconds(finalDelaySeconds));
+            return withPauseEvery(Duration.ofSeconds(finalDelaySeconds), pauseEvery, attempt);
         };
     }
 
@@ -182,6 +250,21 @@ public class RetryStrategies {
      * @return RetryStrategy with fixed delay
      */
     public static RetryStrategy fixedDelay(int maxAttempts, Duration fixedDelay) {
+        return fixedDelay(maxAttempts, fixedDelay, 0);
+    }
+
+    /**
+     * Creates a fixed-delay retry strategy that pauses every {@code pauseEvery}-th failed attempt.
+     *
+     * @param maxAttempts Maximum number of attempts (including initial attempt)
+     * @param fixedDelay Fixed delay between retries
+     * @param pauseEvery pause on attempts divisible by this value; 0 or negative never pauses
+     * @return RetryStrategy with fixed delay and pause
+     * @apiNote <b>Experimental.</b> This API is experimental and may be changed or removed in future releases without a
+     *     major-version bump.
+     */
+    @Experimental
+    public static RetryStrategy fixedDelay(int maxAttempts, Duration fixedDelay, int pauseEvery) {
         if (maxAttempts <= 0) {
             throw new IllegalArgumentException("maxAttempts must be positive");
         }
@@ -191,7 +274,11 @@ public class RetryStrategies {
             if (attempt >= maxAttempts) {
                 return RetryDecision.fail();
             }
-            return RetryDecision.retry(fixedDelay);
+            return withPauseEvery(fixedDelay, pauseEvery, attempt);
         };
+    }
+
+    private static RetryDecision withPauseEvery(Duration delay, int pauseEvery, int attempt) {
+        return RetryDecision.retry(delay, pauseEvery > 0 && attempt % pauseEvery == 0);
     }
 }

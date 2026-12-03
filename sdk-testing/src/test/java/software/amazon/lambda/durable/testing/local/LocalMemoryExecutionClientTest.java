@@ -106,4 +106,14 @@ class LocalMemoryExecutionClientTest {
         assertFalse(client.isPaused());
         assertNotNull(client.checkpoint("arn", "token", List.of()).checkpointToken());
     }
+
+    @Test
+    void pauseExecutionUsesTheSameStateAsManualPause() {
+        var client = new LocalMemoryExecutionClient();
+
+        client.pauseExecution("arn", "client-token", "Step \"flaky\" failed attempt 2");
+
+        assertTrue(client.isPaused());
+        assertNull(client.checkpoint("arn", "token", List.of()).checkpointToken());
+    }
 }
