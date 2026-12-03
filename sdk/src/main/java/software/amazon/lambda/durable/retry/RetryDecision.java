@@ -37,13 +37,13 @@ public class RetryDecision {
      * <p>Only a step pauses. The submitter step of {@code waitForCallback} pauses too. {@code withRetry} ignores the
      * pause and waits as usual.
      *
-     * <p>The pause ends the invocation at once. A step that is still running in another parallel or map branch stops.
-     * After the resume, an at-least-once step runs again, and an at-most-once step counts the stopped attempt as
-     * interrupted.
+     * <p>The invocation waits for steps that are still running in other parallel or map branches. Their code can keep
+     * running, but the SDK does not save a result produced after the pause. After the resume, an at-least-once step
+     * runs again, and an at-most-once step counts the attempt as interrupted.
      *
-     * <p>The function's execution role needs {@code lambda:PauseDurableExecution} on the function's own ARN, and
-     * {@code kms:Decrypt} when a customer managed key protects the execution. If the pause call fails, the SDK logs a
-     * warning and the step retries as usual.
+     * <p>The function's execution role needs {@code lambda:PauseDurableExecution} on the function's durable execution
+     * ARNs, and {@code kms:Decrypt} when a customer managed key protects the execution. If the pause call fails, the
+     * SDK logs a warning and the step retries as usual.
      *
      * @param delay the duration to wait before retrying after the execution is resumed
      * @param pause whether to pause the execution after this failed attempt

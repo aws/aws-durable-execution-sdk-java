@@ -86,7 +86,7 @@ class PauseOnRetryIntegrationTest {
     }
 
     @Test
-    void pauseInOneParallelBranchStopsTheSiblingAndTheSiblingRunsAgainAfterResume() throws Exception {
+    void pauseInOneParallelBranchLetsSiblingFinishAndRunsItAgainAfterResume() throws Exception {
         var siblingStarted = new CountDownLatch(1);
         var siblingRuns = new AtomicInteger();
         var pausingRuns = new AtomicInteger();
