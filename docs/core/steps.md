@@ -66,6 +66,59 @@ var customRetries = StepConfig.builder()
 	.build()
 ```
 
+### Pause after a failed attempt (experimental)
+
+A retry decision can pause the execution instead of waiting for the next attempt. The step saves its RETRY checkpoint,
+asks Lambda to pause, and ends the invocation. Fix the cause, then call `ResumeDurableExecution`. The step continues
+with its next attempt, and completed steps do not run again.
+
+```java
+var result = ctx.step("charge-payment", Result.class,
+	stepCtx -> paymentService.charge(amount),
+	StepConfig.builder()
+		.retryStrategy((error, attempt) ->
+			attempt >= 10
+				? RetryDecision.fail()
+				: RetryDecision.retry(Duration.ofSeconds(5), attempt >= 3))
+		.build());
+```
+
+The retry strategy helpers have `pauseEvery` overloads. They pause on attempts `pauseEvery`, `2 * pauseEvery`, and so
+on, and keep the configured delay and jitter:
+
+```java
+var retry = RetryStrategies.exponentialBackoff(
+	20, Duration.ofSeconds(30), Duration.ofSeconds(300), 2.0, JitterStrategy.HALF, 5);
+```
+
+Pause behavior:
+
+- The pause starts only when the step function failed in this invocation. An `AT_MOST_ONCE` attempt interrupted by an
+  earlier invocation does not pause.
+- Only a step pauses. The submitter step of `waitForCallback` pauses too, through its `stepConfig`. `withRetry` ignores
+  `pause` and waits as usual.
+- The pause ends the invocation after the running steps finish or stop. A step that is still running in another
+  `parallel` or `map` branch can keep running, but the SDK does not save a result produced after the pause. After the
+  resume, an `AT_LEAST_ONCE` step runs again, and an `AT_MOST_ONCE` step counts the attempt as interrupted.
+- If the `PauseDurableExecution` call fails, the SDK logs a warning and the step retries as usual. A custom
+  `DurableExecutionClient` that does not override `pauseExecution` behaves the same way.
+- The function's execution role needs `lambda:PauseDurableExecution` on the function's durable execution ARNs. When a
+  customer managed KMS key protects the execution, the role also needs `kms:Decrypt`.
+- The execution timeout pauses with the execution by default. An execution still times out 366 days after it started.
+  See [Pausing and resuming durable executions](https://docs.aws.amazon.com/lambda/latest/dg/durable-pause-resume.html)
+  for both behaviors.
+
+The local test runner supports this too. `runUntilComplete()` returns `PENDING` when the step pauses. Call
+`resumeExecution()`, then run again to continue:
+
+```java
+var paused = runner.runUntilComplete(input);
+assertEquals(ExecutionStatus.PENDING, paused.getStatus());
+
+runner.resumeExecution();
+var result = runner.runUntilComplete(input);
+```
+
 ### Step-Retry Semantics
 
 Control how steps behave when interrupted mid-execution:

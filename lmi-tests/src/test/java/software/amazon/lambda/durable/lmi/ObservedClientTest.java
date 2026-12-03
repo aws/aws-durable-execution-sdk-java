@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -35,6 +36,24 @@ class ObservedClientTest {
                     assertThrows(
                             IllegalStateException.class, () -> client.getExecutionState("arn", "token", "marker")));
             assertPaired(capture, 4);
+        }
+    }
+
+    @Test
+    void delegatesPauseAndPairsItsTraceEvents() {
+        try (var capture = new TraceCapture()) {
+            var backend = new Backend();
+            var client = new ObservedClient(backend, TraceCapture.trace("request"));
+
+            client.pauseExecution("arn", "client-token", "reason");
+            backend.failure = new IllegalStateException("backend failed");
+            assertSame(
+                    backend.failure,
+                    assertThrows(
+                            IllegalStateException.class, () -> client.pauseExecution("arn", "client-token", "reason")));
+
+            assertEquals(List.of("arn:client-token:reason"), backend.pauses);
+            assertPaired(capture, 2);
         }
     }
 
@@ -93,6 +112,7 @@ class ObservedClientTest {
                 CheckpointDurableExecutionResponse.builder().build();
         final GetDurableExecutionStateResponse pollResult =
                 GetDurableExecutionStateResponse.builder().build();
+        final List<String> pauses = new ArrayList<>();
         RuntimeException failure;
         CountDownLatch entered;
         CountDownLatch release;
@@ -107,6 +127,12 @@ class ObservedClientTest {
         public GetDurableExecutionStateResponse getExecutionState(String arn, String token, String marker) {
             blockOrFail();
             return pollResult;
+        }
+
+        @Override
+        public void pauseExecution(String arn, String clientToken, String reason) {
+            blockOrFail();
+            pauses.add(arn + ":" + clientToken + ":" + reason);
         }
 
         private void blockOrFail() {

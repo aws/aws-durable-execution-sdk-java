@@ -64,8 +64,8 @@ public class HistoryEventProcessor {
             }
 
             switch (eventType) {
-                case EXECUTION_STARTED -> {
-                    // Execution started - no action needed, just track the event
+                case EXECUTION_STARTED, EXECUTION_PAUSED, EXECUTION_RESUMED -> {
+                    // Execution lifecycle events - no operation to create.
                 }
                 case INVOCATION_COMPLETED -> {
                     var details = event.invocationCompletedDetails();

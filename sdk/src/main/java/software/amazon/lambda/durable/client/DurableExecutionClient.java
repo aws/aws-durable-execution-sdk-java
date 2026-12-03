@@ -6,6 +6,7 @@ import java.util.List;
 import software.amazon.awssdk.services.lambda.model.CheckpointDurableExecutionResponse;
 import software.amazon.awssdk.services.lambda.model.GetDurableExecutionStateResponse;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
+import software.amazon.lambda.durable.annotations.Experimental;
 
 /**
  * Client interface for communicating with the Lambda Durable Functions backend.
@@ -33,4 +34,21 @@ public interface DurableExecutionClient {
      * @return the execution state response
      */
     GetDurableExecutionStateResponse getExecutionState(String arn, String checkpointToken, String marker);
+
+    /**
+     * Asks Lambda to pause the durable execution.
+     *
+     * <p>The default implementation throws {@link UnsupportedOperationException}. A step whose retry decision asks to
+     * pause then logs a warning and retries as usual. A client that can pause overrides this method.
+     *
+     * @param arn the durable execution ARN
+     * @param clientToken idempotency token for the pause request
+     * @param reason why the execution is paused, recorded in the execution history
+     * @apiNote <b>Experimental.</b> This API is experimental and may be changed or removed in future releases without a
+     *     major-version bump.
+     */
+    @Experimental
+    default void pauseExecution(String arn, String clientToken, String reason) {
+        throw new UnsupportedOperationException("This DurableExecutionClient cannot pause an execution");
+    }
 }

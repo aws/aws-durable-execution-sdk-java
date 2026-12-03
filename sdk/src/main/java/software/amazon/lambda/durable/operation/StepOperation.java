@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package software.amazon.lambda.durable.operation;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import software.amazon.awssdk.services.lambda.model.ErrorObject;
@@ -81,7 +85,7 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
             case STARTED -> {
                 if (isAtMostOnce()) {
                     // AT_MOST_ONCE: treat as interrupted, go through retry logic
-                    handleStepFailure(new StepInterruptedException(existing), attempt, null);
+                    handleStepFailure(new StepInterruptedException(existing), attempt, null, false);
                 } else {
                     // AT_LEAST_ONCE: re-execute the step
                     executeStepLogic(attempt);
@@ -138,7 +142,7 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
 
                     handleStepSucceeded(result);
                 } catch (Throwable e) {
-                    handleStepFailure(e, attempt, publishedWorker);
+                    handleStepFailure(e, attempt, publishedWorker, true);
                 }
             }
         };
@@ -196,7 +200,10 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
     }
 
     private void handleStepFailure(
-            Throwable exception, int attempt, CompletableFuture<CompletableFuture<?>> publishedWorker) {
+            Throwable exception,
+            int attempt,
+            CompletableFuture<CompletableFuture<?>> publishedWorker,
+            boolean mayPause) {
         executionManager.rethrowPluginFatalIfPresent();
         exception = ExceptionHelper.unwrapCompletableFuture(exception);
         if (exception instanceof SuspendExecutionException suspendExecutionException) {
@@ -229,6 +236,12 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
                             .build());
             sendOperationUpdate(retryUpdate);
 
+            if (mayPause && retryDecision.shouldPause() && pauseAfterRetry(attempt)) {
+                // The RETRY checkpoint is saved and the service accepted the pause. End this invocation as PENDING.
+                executionManager.suspendExecution();
+                return;
+            }
+
             // Poll for READY status and then execute the step again
             pollReadyAndExecuteStepLogic(Instant.now().plusSeconds(retryDelayInSeconds), attempt + 1, publishedWorker);
         } else {
@@ -236,6 +249,45 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
             var failUpdate =
                     OperationUpdate.builder().action(OperationAction.FAIL).error(errorObject);
             sendOperationUpdate(failUpdate);
+        }
+    }
+
+    /**
+     * Asks Lambda to pause after the RETRY checkpoint was saved. Returns false when the client cannot pause or the
+     * request fails, so the caller retries as usual.
+     */
+    private boolean pauseAfterRetry(int attempt) {
+        var stepLabel = getName() != null ? getName() : getOperationId();
+        var reason = String.format("Step \"%s\" failed attempt %d", stepLabel, attempt);
+        try {
+            getContext()
+                    .getDurableConfig()
+                    .getDurableExecutionClient()
+                    .pauseExecution(
+                            getContext().getExecutionArn(),
+                            pauseClientToken(getContext().getExecutionArn(), getOperationId(), attempt),
+                            reason);
+            return true;
+        } catch (RuntimeException e) {
+            getContext()
+                    .getLogger()
+                    .warn(
+                            "Could not pause the execution after step \"{}\" failed attempt {}. The step retries as usual.",
+                            stepLabel,
+                            attempt,
+                            e);
+            return false;
+        }
+    }
+
+    /** Stable across a re-run of this attempt, and unique across executions, steps, and attempts. */
+    static String pauseClientToken(String executionArn, String operationId, int attempt) {
+        var value = "pause:" + executionArn + ":" + operationId + ":" + attempt;
+        try {
+            var digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
         }
     }
 
