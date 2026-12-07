@@ -156,6 +156,13 @@ is an API key: pass the `encoded` value (base64 `id:api_key`) returned by `POST 
 available for self-managed clusters. The exporter does not create indexes, templates, or lifecycle policies, and it does
 not retry or batch. It needs no AWS artifacts.
 
+Elasticsearch dynamically maps `executionArn` as `text` with a `keyword` subfield. Exact-match queries and
+aggregations on the execution ARN use `executionArn.keyword`. For a stable mapping, create an index template that maps
+`executionArn` as `keyword` before the first export.
+
+`indexName` must be a regular index or an alias, not a data stream. A data stream accepts only `create` operations, and
+the exporter's overwrite-by-id request is rejected.
+
 ```java
 ElasticExporter.builder().endpoint("https://my-deployment.es.us-east-1.aws.elastic-cloud.com").apiKey(encodedKey).build()
 ElasticExporter.builder().endpoint(url).auth(ElasticExporter.Auth.BASIC).username(u).password(p).build()
