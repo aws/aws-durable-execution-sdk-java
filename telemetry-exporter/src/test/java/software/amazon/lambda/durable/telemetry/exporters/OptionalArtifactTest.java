@@ -64,6 +64,11 @@ class OptionalArtifactTest {
                             .username("u")
                             .password("p")
                             .build();
+                case "ElasticExporter":
+                    return ElasticExporter.builder()
+                            .endpoint(endpoint)
+                            .apiKey("k")
+                            .build();
                 case "DynamoDBExporter":
                     return DynamoDBExporter.builder().tableName("t").build();
                 case "FirehoseExporter":
@@ -147,6 +152,16 @@ class OptionalArtifactTest {
                         "OpenSearchExporter:basic",
                         "auth",
                         "software.amazon.awssdk.auth.credentials.AwsCredentialsProvider",
+                        Scenario.EXPORTED),
+                Arguments.of(
+                        "ElasticExporter",
+                        "auth",
+                        "software.amazon.awssdk.auth.credentials.AwsCredentialsProvider",
+                        Scenario.EXPORTED),
+                Arguments.of(
+                        "ElasticExporter",
+                        "http-auth-aws",
+                        "software.amazon.awssdk.http.auth.aws.signer.AwsV4HttpSigner",
                         Scenario.EXPORTED));
     }
 

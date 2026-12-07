@@ -1,0 +1,193 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+package software.amazon.lambda.durable.telemetry.exporters;
+
+import static java.util.Objects.requireNonNull;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import software.amazon.lambda.durable.telemetry.DurableExecutionTelemetryRecord;
+import software.amazon.lambda.durable.telemetry.Json;
+import software.amazon.lambda.durable.telemetry.TelemetryExporter;
+
+/**
+ * Exports workflow telemetry records to Elastic (Elastic Cloud Hosted, Elastic Cloud Serverless, or self-managed
+ * Elasticsearch) with the index API, using the execution ARN as the document id so later exports overwrite the same
+ * document. Authenticates with an Elastic API key (default) or HTTP basic auth.
+ */
+public final class ElasticExporter implements TelemetryExporter {
+
+    /** Authentication method. */
+    public enum Auth {
+        /** Elastic API key (default). */
+        API_KEY("apiKey"),
+        /** Username and password. */
+        BASIC("basic");
+
+        private final String value;
+
+        Auth(String value) {
+            this.value = value;
+        }
+
+        /** The configuration string for this method. */
+        public String value() {
+            return value;
+        }
+
+        /** Parses a configuration string; unknown values are rejected. */
+        public static Auth fromValue(String value) {
+            for (Auth a : values()) {
+                if (a.value.equals(value)) {
+                    return a;
+                }
+            }
+            throw new IllegalArgumentException("Unknown auth: \"" + value + "\". Expected apiKey or basic.");
+        }
+    }
+
+    private final String endpoint;
+    private final String indexName;
+    private final Auth auth;
+    private final String apiKey;
+    private final String username;
+    private final String password;
+    private final Integer maxRecordSizeBytes;
+    private final HttpClient httpClient;
+
+    private ElasticExporter(Builder b) {
+        this.endpoint = requireNonNull(b.endpoint, "endpoint").replaceAll("/$", "");
+        this.indexName = b.indexName != null ? b.indexName : "durable-execution-telemetry";
+        this.auth = b.auth != null ? b.auth : Auth.API_KEY;
+        this.apiKey = b.apiKey;
+        this.username = b.username;
+        this.password = b.password;
+        this.maxRecordSizeBytes = b.maxRecordSizeBytes != null ? b.maxRecordSizeBytes : 10_000_000;
+        this.httpClient = b.httpClient != null ? b.httpClient : HttpClient.newHttpClient();
+        if (this.auth == Auth.API_KEY) {
+            requireNonNull(apiKey, "apiKey is required for apiKey auth");
+        } else {
+            requireNonNull(username, "username is required for basic auth");
+            requireNonNull(password, "password is required for basic auth");
+        }
+    }
+
+    public static Builder builder() {
+        return new Builder();
+    }
+
+    @Override
+    public Integer maxRecordSizeBytes() {
+        return maxRecordSizeBytes;
+    }
+
+    @Override
+    public void export(DurableExecutionTelemetryRecord record) {
+        URI url = URI.create(
+                endpoint + "/" + indexName + "/_doc/" + OpenSearchExporter.encodeComponent(record.executionArn()));
+        String body = Json.stringify(record.toWireMap());
+        String authorization;
+        if (auth == Auth.BASIC) {
+            String token =
+                    Base64.getEncoder().encodeToString((username + ":" + password).getBytes(StandardCharsets.UTF_8));
+            authorization = "Basic " + token;
+        } else {
+            authorization = "ApiKey " + apiKey;
+        }
+        HttpRequest request = HttpRequest.newBuilder(url)
+                .PUT(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .setHeader("Content-Type", "application/json")
+                .setHeader("Authorization", authorization)
+                .build();
+        HttpResponse<String> response = send(request);
+        int status = response.statusCode();
+        if (status < 200 || status >= 300) {
+            String detail = response.body() != null ? response.body() : "";
+            throw new IllegalStateException("Elastic index failed: " + status
+                    + (detail.isEmpty() ? "" : " — " + detail.substring(0, Math.min(500, detail.length()))));
+        }
+    }
+
+    private HttpResponse<String> send(HttpRequest request) {
+        try {
+            return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        } catch (IOException e) {
+            throw new IllegalStateException("Elastic index request failed", e);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("Elastic index request interrupted", e);
+        }
+    }
+
+    /** Secrets are left out so the exporter is safe to log. */
+    @Override
+    public String toString() {
+        return "ElasticExporter{endpoint=" + endpoint + ", indexName=" + indexName + ", auth=" + auth.value() + "}";
+    }
+
+    /** Builder for {@link ElasticExporter}. */
+    public static final class Builder {
+        private String endpoint;
+        private String indexName;
+        private Auth auth;
+        private String apiKey;
+        private String username;
+        private String password;
+        private Integer maxRecordSizeBytes;
+        private HttpClient httpClient;
+
+        /** Elasticsearch endpoint, for example {@code https://my-deployment.es.us-east-1.aws.elastic-cloud.com}. */
+        public Builder endpoint(String endpoint) {
+            this.endpoint = endpoint;
+            return this;
+        }
+
+        /** Index name. Default {@code durable-execution-telemetry}. */
+        public Builder indexName(String indexName) {
+            this.indexName = indexName;
+            return this;
+        }
+
+        /** Default {@code API_KEY}. */
+        public Builder auth(Auth auth) {
+            this.auth = auth;
+            return this;
+        }
+
+        /** Elastic's base64-encoded {@code id:api_key} (the {@code encoded} field); required for {@code API_KEY}. */
+        public Builder apiKey(String apiKey) {
+            this.apiKey = apiKey;
+            return this;
+        }
+
+        public Builder username(String username) {
+            this.username = username;
+            return this;
+        }
+
+        public Builder password(String password) {
+            this.password = password;
+            return this;
+        }
+
+        public Builder maxRecordSizeBytes(Integer maxRecordSizeBytes) {
+            this.maxRecordSizeBytes = maxRecordSizeBytes;
+            return this;
+        }
+
+        /** Test seam: inject an HTTP client. */
+        public Builder httpClient(HttpClient httpClient) {
+            this.httpClient = httpClient;
+            return this;
+        }
+
+        public ElasticExporter build() {
+            return new ElasticExporter(this);
+        }
+    }
+}

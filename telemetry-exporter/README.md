@@ -36,6 +36,7 @@ Implement `TelemetryExporter` for custom sinks. Every exporter has a builder wit
 | `AuroraExporter` | One row per execution, RDS Data API | `operations` array | 1 MB | `rdsdata` |
 | `RedshiftExporter` | One row per execution, Redshift Data API | `operations` array | 1 MB | `redshiftdata` |
 | `OpenSearchExporter` | One document per execution | `operations` array | 10 MB | `http-auth-aws`, `auth` |
+| `ElasticExporter` | One document per execution | `operations` array | 10 MB | none |
 | `FirehoseExporter` | One NDJSON record, PutRecord | `operationsFormat` | 1 MB | `firehose` |
 | `EventBridgeExporter` | One event, PutEvents | `operationsFormat` | 256 KB | `eventbridge` |
 | `SQSExporter` | One message, SendMessage | `operationsFormat` | 256 KB | `sqs` |
@@ -145,6 +146,19 @@ Domain endpoint; the index is created on first write. The document id is the exe
 ```java
 OpenSearchExporter.builder().endpoint("https://my-domain.us-east-1.es.amazonaws.com").region("us-east-1").build()
 OpenSearchExporter.builder().endpoint(url).auth(OpenSearchExporter.Auth.BASIC).username(u).password(p).build()
+```
+
+### ElasticExporter
+
+Elastic Cloud Hosted, Elastic Cloud Serverless, or self-managed Elasticsearch. Documents are written with the index API
+(`PUT /<index>/_doc/<execution ARN>`), so later exports of the same execution overwrite the document. The default auth
+is an API key: pass the `encoded` value (base64 `id:api_key`) returned by `POST /_security/api_key`. Basic auth is
+available for self-managed clusters. The exporter does not create indexes, templates, or lifecycle policies, and it does
+not retry or batch. It needs no AWS artifacts.
+
+```java
+ElasticExporter.builder().endpoint("https://my-deployment.es.us-east-1.aws.elastic-cloud.com").apiKey(encodedKey).build()
+ElasticExporter.builder().endpoint(url).auth(ElasticExporter.Auth.BASIC).username(u).password(p).build()
 ```
 
 ### FirehoseExporter
