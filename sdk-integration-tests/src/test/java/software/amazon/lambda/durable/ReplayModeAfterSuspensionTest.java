@@ -179,6 +179,25 @@ class ReplayModeAfterSuspensionTest {
         assertEquals(List.of("child before callback", "child after callback", "parent after child"), messages);
     }
 
+    @Test
+    void virtualRetryContextResultFromOlderInvocation_staysReplay() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            var logger = ctx.getLogger(delegate);
+            var value = ctx.withRetry("retry", (attempt, c) -> c.step("work", String.class, s -> "v"));
+            logger.info("after retry");
+            ctx.wait("pause", Duration.ofSeconds(1));
+            logger.info("after wait");
+            return value;
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        runner.advanceTime();
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("after retry", "after wait"), messages);
+    }
+
     private static Logger recordingLogger(List<String> messages) {
         return (Logger) Proxy.newProxyInstance(
                 Logger.class.getClassLoader(), new Class<?>[] {Logger.class}, (proxy, method, args) -> {

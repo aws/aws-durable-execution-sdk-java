@@ -75,7 +75,11 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         operationIdGenerator = new OperationIdGenerator(contextId);
         this.parentContext = parentContext;
         this.isVirtual = isVirtual;
-        this.isReplaying = executionManager.hasOperationsForContext(contextId);
+        // A virtual context has no operations stored under its own id (they carry the nearest real ancestor's id),
+        // so it starts in the replay state of its parent and leaves it when one of its own operations is new.
+        this.isReplaying = isVirtual && parentContext != null
+                ? parentContext.isReplaying()
+                : executionManager.hasOperationsForContext(contextId);
     }
 
     /**
