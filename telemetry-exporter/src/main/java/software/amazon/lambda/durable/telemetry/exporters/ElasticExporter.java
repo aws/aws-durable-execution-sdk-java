@@ -106,8 +106,8 @@ public final class ElasticExporter implements TelemetryExporter {
                 .build();
         HttpResponse<String> response = send(request);
         int status = response.statusCode();
-        if (status < 200 || status >= 300) {
-            String detail = response.body() != null ? response.body() : "";
+        if (status / 100 != 2) {
+            String detail = response.body();
             throw new IllegalStateException("Elastic index failed: " + status
                     + (detail.isEmpty() ? "" : " — " + detail.substring(0, Math.min(500, detail.length()))));
         }

@@ -6,11 +6,18 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import software.amazon.lambda.durable.telemetry.exporters.ElasticExporter;
 
 class ElasticExporterTest {
@@ -73,14 +80,77 @@ class ElasticExporterTest {
     }
 
     @Test
-    void honorsMaxRecordSizeAndInjectedClient() {
+    @SuppressWarnings("unchecked")
+    void honorsMaxRecordSizeAndInjectedClient() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        HttpResponse<String> ok = mock(HttpResponse.class);
+        when(ok.statusCode()).thenReturn(200);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenReturn(ok);
         ElasticExporter exporter = ElasticExporter.builder()
                 .endpoint("https://e.example")
                 .apiKey("k")
                 .maxRecordSizeBytes(1234)
-                .httpClient(HttpClient.newHttpClient())
+                .httpClient(client)
                 .build();
         assertEquals(1234, exporter.maxRecordSizeBytes());
+
+        exporter.export(sampleRecord());
+
+        ArgumentCaptor<HttpRequest> sent = ArgumentCaptor.forClass(HttpRequest.class);
+        verify(client).send(sent.capture(), any(HttpResponse.BodyHandler.class));
+        assertEquals(
+                "https://e.example/durable-execution-telemetry/_doc/" + ENCODED_ARN,
+                sent.getValue().uri().toString());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void restoresInterruptFlagWhenExportIsInterrupted() throws Exception {
+        HttpClient client = mock(HttpClient.class);
+        when(client.send(any(HttpRequest.class), any(HttpResponse.BodyHandler.class)))
+                .thenThrow(new InterruptedException("stop"));
+        ElasticExporter exporter = ElasticExporter.builder()
+                .endpoint("https://e.example")
+                .apiKey("k")
+                .httpClient(client)
+                .build();
+        try {
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> exporter.export(sampleRecord()));
+            assertEquals("Elastic index request interrupted", e.getMessage());
+            assertTrue(e.getCause() instanceof InterruptedException);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+    }
+
+    @Test
+    void omitsDetailWhenErrorBodyIsEmpty() throws Exception {
+        try (LocalHttpServer server = new LocalHttpServer()) {
+            server.status = 403;
+            server.replyBody = "";
+            ElasticExporter exporter = ElasticExporter.builder()
+                    .endpoint(server.url(""))
+                    .apiKey("k")
+                    .build();
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> exporter.export(sampleRecord()));
+            assertEquals("Elastic index failed: 403", e.getMessage());
+        }
+    }
+
+    @Test
+    void truncatesErrorDetailTo500Characters() throws Exception {
+        try (LocalHttpServer server = new LocalHttpServer()) {
+            server.status = 500;
+            server.replyBody = "a".repeat(500) + "b".repeat(100);
+            ElasticExporter exporter = ElasticExporter.builder()
+                    .endpoint(server.url(""))
+                    .apiKey("k")
+                    .build();
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> exporter.export(sampleRecord()));
+            assertEquals("Elastic index failed: 500 \u2014 " + "a".repeat(500), e.getMessage());
+        }
     }
 
     @Test
