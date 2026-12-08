@@ -4,6 +4,7 @@ package software.amazon.lambda.durable.telemetry;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
@@ -14,6 +15,7 @@ import static org.mockito.Mockito.when;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import org.junit.jupiter.api.Test;
@@ -403,6 +405,37 @@ class ElasticExporterTest {
                 assertEquals(0, ex.getSuppressed().length);
                 assertTrue(server.requests.isEmpty());
             }
+        }
+    }
+
+    @Test
+    void timesOutWhenTheEndpointIsSlow() throws Exception {
+        try (LocalHttpServer server = new LocalHttpServer()) {
+            server.delayMillis = 2_000;
+            ElasticExporter exporter = ElasticExporter.builder()
+                    .endpoint(server.url("/"))
+                    .apiKey("aWQ6a2V5")
+                    .timeoutMs(200L)
+                    .build();
+            long start = System.nanoTime();
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> exporter.export(sampleRecord()));
+            assertInstanceOf(HttpTimeoutException.class, e.getCause());
+            assertTrue((System.nanoTime() - start) / 1_000_000 < 1_500);
+        }
+    }
+
+    @Test
+    void requestTimeoutAppliesToInjectedClient() throws Exception {
+        try (LocalHttpServer server = new LocalHttpServer()) {
+            server.delayMillis = 2_000;
+            ElasticExporter exporter = ElasticExporter.builder()
+                    .endpoint(server.url("/"))
+                    .apiKey("aWQ6a2V5")
+                    .timeoutMs(200L)
+                    .httpClient(HttpClient.newHttpClient())
+                    .build();
+            IllegalStateException e = assertThrows(IllegalStateException.class, () -> exporter.export(sampleRecord()));
+            assertInstanceOf(HttpTimeoutException.class, e.getCause());
         }
     }
 }

@@ -156,9 +156,134 @@ is an API key: pass the `encoded` value (base64 `id:api_key`) returned by `POST 
 available for self-managed clusters. The exporter does not create indexes, templates, or lifecycle policies, and it does
 not retry or batch. It needs no AWS artifacts.
 
-Elasticsearch dynamically maps `executionArn` as `text` with a `keyword` subfield. Exact-match queries and
-aggregations on the execution ARN use `executionArn.keyword`. For a stable mapping, create an index template that maps
-`executionArn` as `keyword` before the first export.
+**An index template is required before the first export.** `input`, `output` and `operations[].result` hold arbitrary
+JSON. Without a template, Elasticsearch fixes each field's type from the first value it sees. A later record whose
+`input`, `output` or operation result has a different type (string, object, number) is rejected with a 400 and
+dropped. Create this template first. Fields it does not list (`input`, `output`, `operations[].result`, `error.cause`,
+`operationsByName` and the `dropped*` fields) stay in `_source` and are not indexed, so their type can vary. With the
+template, `executionArn` is a `keyword` field: exact-match queries and aggregations use `executionArn` directly.
+
+```
+PUT _index_template/durable-execution-telemetry
+{
+  "index_patterns": [
+    "durable-execution-telemetry*"
+  ],
+  "priority": 100,
+  "template": {
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "recordType": {
+          "type": "keyword"
+        },
+        "schemaVersion": {
+          "type": "keyword"
+        },
+        "emittedAt": {
+          "type": "date"
+        },
+        "executionArn": {
+          "type": "keyword"
+        },
+        "executionName": {
+          "type": "keyword"
+        },
+        "functionName": {
+          "type": "keyword"
+        },
+        "functionQualifier": {
+          "type": "keyword"
+        },
+        "region": {
+          "type": "keyword"
+        },
+        "accountId": {
+          "type": "keyword"
+        },
+        "status": {
+          "type": "keyword"
+        },
+        "startTime": {
+          "type": "date"
+        },
+        "endTime": {
+          "type": "date"
+        },
+        "durationMs": {
+          "type": "long"
+        },
+        "error": {
+          "properties": {
+            "name": {
+              "type": "keyword"
+            },
+            "message": {
+              "type": "text"
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "operations": {
+          "properties": {
+            "id": {
+              "type": "keyword"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "type": {
+              "type": "keyword"
+            },
+            "subType": {
+              "type": "keyword"
+            },
+            "parentId": {
+              "type": "keyword"
+            },
+            "status": {
+              "type": "keyword"
+            },
+            "startTime": {
+              "type": "date"
+            },
+            "endTime": {
+              "type": "date"
+            },
+            "durationMs": {
+              "type": "long"
+            },
+            "attempt": {
+              "type": "long"
+            },
+            "error": {
+              "properties": {
+                "name": {
+                  "type": "keyword"
+                },
+                "message": {
+                  "type": "text"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+The pattern is `durable-execution-telemetry*`. If you set another `indexName`, change `index_patterns` to match it.
+
+Privileges: the API key or user needs `index` (or `write`) on the index. For first-write auto-creation it also needs
+`auto_configure` or `create_index`.
+
+`timeoutMs` is the request timeout in milliseconds, default 10000. It also sets the connect timeout of the default HTTP
+client. An injected `httpClient` keeps its own connect settings, and the request timeout still applies to every
+request. A peer that accepts the connection and stops responding fails the export after the timeout.
 
 `build()` rejects invalid configuration: `endpoint` must be an `http` or `https` URI with a host, a valid port, and
 no query or fragment, `indexName` must be

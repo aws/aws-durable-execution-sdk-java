@@ -10,6 +10,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Base64;
 import software.amazon.lambda.durable.telemetry.DurableExecutionTelemetryRecord;
 import software.amazon.lambda.durable.telemetry.Json;
@@ -58,6 +59,7 @@ public final class ElasticExporter implements TelemetryExporter {
     private final String apiKey;
     private final String username;
     private final String password;
+    private final Duration timeout;
     private final Integer maxRecordSizeBytes;
     private final HttpClient httpClient;
 
@@ -70,7 +72,10 @@ public final class ElasticExporter implements TelemetryExporter {
         this.username = b.username;
         this.password = b.password;
         this.maxRecordSizeBytes = b.maxRecordSizeBytes != null ? b.maxRecordSizeBytes : 10_000_000;
-        this.httpClient = b.httpClient != null ? b.httpClient : HttpClient.newHttpClient();
+        this.timeout = Duration.ofMillis(b.timeoutMs != null ? b.timeoutMs : 10_000L);
+        this.httpClient = b.httpClient != null
+                ? b.httpClient
+                : HttpClient.newBuilder().connectTimeout(timeout).build();
         validateIndexName(indexName);
         if (maxRecordSizeBytes <= 0) {
             throw new IllegalArgumentException("maxRecordSizeBytes must be > 0");
@@ -147,6 +152,7 @@ public final class ElasticExporter implements TelemetryExporter {
         }
         HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(url)
                 .PUT(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .timeout(timeout)
                 .setHeader("Content-Type", "application/json");
         try {
             requestBuilder.setHeader("Authorization", authorization);
@@ -196,6 +202,7 @@ public final class ElasticExporter implements TelemetryExporter {
         private String apiKey;
         private String username;
         private String password;
+        private Long timeoutMs;
         private Integer maxRecordSizeBytes;
         private HttpClient httpClient;
 
@@ -230,6 +237,12 @@ public final class ElasticExporter implements TelemetryExporter {
 
         public Builder password(String password) {
             this.password = password;
+            return this;
+        }
+
+        /** Request timeout in milliseconds. Default 10000. */
+        public Builder timeoutMs(Long timeoutMs) {
+            this.timeoutMs = timeoutMs;
             return this;
         }
 
