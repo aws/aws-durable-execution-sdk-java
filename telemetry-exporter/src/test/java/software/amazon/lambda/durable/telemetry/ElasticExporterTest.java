@@ -205,6 +205,103 @@ class ElasticExporterTest {
     }
 
     @Test
+    void rejectsBlankCredentialsForTheChosenAuth() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example")
+                        .apiKey("")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example")
+                        .auth(ElasticExporter.Auth.BASIC)
+                        .username("")
+                        .password("p")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example")
+                        .auth(ElasticExporter.Auth.BASIC)
+                        .username("u")
+                        .password("")
+                        .build());
+    }
+
+    @Test
+    void rejectsInvalidEndpointsAtBuildTime() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("e.example")
+                        .apiKey("k")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("ftp://e.example")
+                        .apiKey("k")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https:///path")
+                        .apiKey("k")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example:bad")
+                        .apiKey("k")
+                        .build());
+    }
+
+    @Test
+    void rejectsInvalidIndexNamesAtBuildTime() {
+        for (String indexName : new String[] {"", " ", "bad/index", "bad?index", "bad#index"}) {
+            assertThrows(
+                    IllegalArgumentException.class,
+                    () -> ElasticExporter.builder()
+                            .endpoint("https://e.example")
+                            .apiKey("k")
+                            .indexName(indexName)
+                            .build());
+        }
+    }
+
+    @Test
+    void rejectsNonPositiveMaxRecordSizeBytes() {
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example")
+                        .apiKey("k")
+                        .maxRecordSizeBytes(0)
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example")
+                        .apiKey("k")
+                        .maxRecordSizeBytes(-1)
+                        .build());
+    }
+
+    @Test
+    void trimsEndpoint() throws Exception {
+        try (LocalHttpServer server = new LocalHttpServer()) {
+            ElasticExporter exporter = ElasticExporter.builder()
+                    .endpoint("  " + server.url("/") + "  ")
+                    .apiKey("k")
+                    .build();
+            exporter.export(sampleRecord());
+            assertEquals(1, server.requests.size());
+        }
+    }
+
+    @Test
     void parsesAuthValues() {
         assertEquals(ElasticExporter.Auth.BASIC, ElasticExporter.Auth.fromValue("basic"));
         assertEquals(ElasticExporter.Auth.API_KEY, ElasticExporter.Auth.fromValue("apiKey"));
@@ -237,5 +334,19 @@ class ElasticExporterTest {
                 .toString();
         assertFalse(text.contains("topsecret"), text);
         assertTrue(text.contains("https://e.example") && text.contains("apiKey"), text);
+    }
+
+    @Test
+    void toStringOmitsEndpointUserinfoQueryAndFragment() {
+        String text = ElasticExporter.builder()
+                .endpoint("https://user:pass@e.example:9243/base?token=secret#frag")
+                .apiKey("topsecretkey")
+                .build()
+                .toString();
+        assertFalse(text.contains("user"), text);
+        assertFalse(text.contains("pass"), text);
+        assertFalse(text.contains("secret"), text);
+        assertFalse(text.contains("frag"), text);
+        assertTrue(text.contains("https://e.example:9243"), text);
     }
 }

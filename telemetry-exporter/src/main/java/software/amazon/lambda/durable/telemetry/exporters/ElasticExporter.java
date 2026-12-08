@@ -52,6 +52,7 @@ public final class ElasticExporter implements TelemetryExporter {
     }
 
     private final String endpoint;
+    private final URI endpointUri;
     private final String indexName;
     private final Auth auth;
     private final String apiKey;
@@ -61,7 +62,8 @@ public final class ElasticExporter implements TelemetryExporter {
     private final HttpClient httpClient;
 
     private ElasticExporter(Builder b) {
-        this.endpoint = requireNonNull(b.endpoint, "endpoint").replaceAll("/$", "");
+        this.endpoint = requireNonNull(b.endpoint, "endpoint").trim().replaceAll("/$", "");
+        this.endpointUri = parseEndpoint(this.endpoint);
         this.indexName = b.indexName != null ? b.indexName : "durable-execution-telemetry";
         this.auth = b.auth != null ? b.auth : Auth.API_KEY;
         this.apiKey = b.apiKey;
@@ -69,11 +71,49 @@ public final class ElasticExporter implements TelemetryExporter {
         this.password = b.password;
         this.maxRecordSizeBytes = b.maxRecordSizeBytes != null ? b.maxRecordSizeBytes : 10_000_000;
         this.httpClient = b.httpClient != null ? b.httpClient : HttpClient.newHttpClient();
-        if (this.auth == Auth.API_KEY) {
+        validateIndexName(indexName);
+        if (maxRecordSizeBytes <= 0) {
+            throw new IllegalArgumentException("maxRecordSizeBytes must be > 0");
+        }
+        if (auth == Auth.API_KEY) {
             requireNonNull(apiKey, "apiKey is required for apiKey auth");
+            if (apiKey.isBlank()) {
+                throw new IllegalArgumentException("apiKey must not be blank for apiKey auth");
+            }
         } else {
             requireNonNull(username, "username is required for basic auth");
             requireNonNull(password, "password is required for basic auth");
+            if (username.isBlank()) {
+                throw new IllegalArgumentException("username must not be blank for basic auth");
+            }
+            if (password.isBlank()) {
+                throw new IllegalArgumentException("password must not be blank for basic auth");
+            }
+        }
+    }
+
+    private static URI parseEndpoint(String endpoint) {
+        URI uri;
+        try {
+            uri = URI.create(endpoint);
+        } catch (IllegalArgumentException e) {
+            throw new IllegalArgumentException("endpoint must be a valid URI", e);
+        }
+        if (!"http".equals(uri.getScheme()) && !"https".equals(uri.getScheme())) {
+            throw new IllegalArgumentException("endpoint must use the http or https scheme");
+        }
+        if (uri.getHost() == null) {
+            throw new IllegalArgumentException("endpoint must include a host");
+        }
+        return uri;
+    }
+
+    private static void validateIndexName(String indexName) {
+        if (indexName.isBlank()) {
+            throw new IllegalArgumentException("indexName must not be blank");
+        }
+        if (indexName.indexOf('/') >= 0 || indexName.indexOf('?') >= 0 || indexName.indexOf('#') >= 0) {
+            throw new IllegalArgumentException("indexName must not contain '/', '?' or '#'");
         }
     }
 
@@ -124,10 +164,16 @@ public final class ElasticExporter implements TelemetryExporter {
         }
     }
 
-    /** Secrets are left out so the exporter is safe to log. */
+    /** Secrets and the endpoint's userinfo, query and fragment are left out so the exporter is safe to log. */
     @Override
     public String toString() {
-        return "ElasticExporter{endpoint=" + endpoint + ", indexName=" + indexName + ", auth=" + auth.value() + "}";
+        return "ElasticExporter{endpoint=" + sanitizedEndpoint() + ", indexName=" + indexName + ", auth=" + auth.value()
+                + ", maxRecordSizeBytes=" + maxRecordSizeBytes + "}";
+    }
+
+    private String sanitizedEndpoint() {
+        int port = endpointUri.getPort();
+        return endpointUri.getScheme() + "://" + endpointUri.getHost() + (port == -1 ? "" : ":" + port);
     }
 
     /** Builder for {@link ElasticExporter}. */
