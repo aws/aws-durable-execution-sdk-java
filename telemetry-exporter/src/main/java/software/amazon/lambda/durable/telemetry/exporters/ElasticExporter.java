@@ -145,11 +145,17 @@ public final class ElasticExporter implements TelemetryExporter {
         } else {
             authorization = "ApiKey " + apiKey;
         }
-        HttpRequest request = HttpRequest.newBuilder(url)
+        HttpRequest.Builder requestBuilder = HttpRequest.newBuilder(url)
                 .PUT(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
-                .setHeader("Content-Type", "application/json")
-                .setHeader("Authorization", authorization)
-                .build();
+                .setHeader("Content-Type", "application/json");
+        try {
+            requestBuilder.setHeader("Authorization", authorization);
+        } catch (IllegalArgumentException e) {
+            // The JDK message quotes the header value, so the cause is dropped on purpose to keep the key out of logs.
+            throw new IllegalStateException(
+                    "Elastic request could not be built: the Authorization header value is not valid in an HTTP header");
+        }
+        HttpRequest request = requestBuilder.build();
         HttpResponse<String> response = send(request);
         int status = response.statusCode();
         if (status / 100 != 2) {

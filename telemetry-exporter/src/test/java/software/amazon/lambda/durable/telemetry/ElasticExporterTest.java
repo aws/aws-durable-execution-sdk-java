@@ -382,4 +382,27 @@ class ElasticExporterTest {
         assertFalse(text.contains("secret"), text);
         assertTrue(text.contains("https://e.example:9243"), text);
     }
+
+    @Test
+    void invalidAuthorizationHeaderErrorDoesNotLeakApiKey() throws Exception {
+        for (String key : new String[] {"SECRETKEY\n", "SECRET\nKEY"}) {
+            try (LocalHttpServer server = new LocalHttpServer()) {
+                ElasticExporter exporter = ElasticExporter.builder()
+                        .endpoint(server.url("/"))
+                        .apiKey(key)
+                        .build();
+                IllegalStateException ex =
+                        assertThrows(IllegalStateException.class, () -> exporter.export(sampleRecord()));
+                assertEquals(
+                        "Elastic request could not be built: the Authorization header value is not valid in an HTTP header",
+                        ex.getMessage());
+                assertEquals(null, ex.getCause());
+                java.io.StringWriter sw = new java.io.StringWriter();
+                ex.printStackTrace(new java.io.PrintWriter(sw));
+                assertFalse(sw.toString().contains("SECRET"), sw.toString());
+                assertEquals(0, ex.getSuppressed().length);
+                assertTrue(server.requests.isEmpty());
+            }
+        }
+    }
 }
