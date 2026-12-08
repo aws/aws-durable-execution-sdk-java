@@ -265,6 +265,12 @@ class ElasticExporterTest {
         assertThrows(
                 IllegalArgumentException.class,
                 () -> ElasticExporter.builder()
+                        .endpoint("https://e.example:0")
+                        .apiKey("k")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
                         .endpoint("https://e.example?token=x")
                         .apiKey("k")
                         .build());

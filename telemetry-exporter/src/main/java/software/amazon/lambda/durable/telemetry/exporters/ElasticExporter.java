@@ -105,7 +105,7 @@ public final class ElasticExporter implements TelemetryExporter {
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("endpoint must include a host");
         }
-        if (uri.getPort() > 65535) {
+        if (uri.getPort() == 0 || uri.getPort() > 65535) {
             throw new IllegalArgumentException("endpoint port must be between 1 and 65535");
         }
         if (uri.getRawQuery() != null || uri.getRawFragment() != null) {
