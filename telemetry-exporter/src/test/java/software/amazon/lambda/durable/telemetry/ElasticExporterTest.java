@@ -256,6 +256,34 @@ class ElasticExporterTest {
                         .endpoint("https://e.example:bad")
                         .apiKey("k")
                         .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example:99999")
+                        .apiKey("k")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example?token=x")
+                        .apiKey("k")
+                        .build());
+        assertThrows(
+                IllegalArgumentException.class,
+                () -> ElasticExporter.builder()
+                        .endpoint("https://e.example#frag")
+                        .apiKey("k")
+                        .build());
+    }
+
+    @Test
+    void acceptsUppercaseScheme() {
+        String text = ElasticExporter.builder()
+                .endpoint("HTTPS://e.example:9243")
+                .apiKey("k")
+                .build()
+                .toString();
+        assertTrue(text.contains("HTTPS://e.example:9243"), text);
     }
 
     @Test
@@ -337,16 +365,15 @@ class ElasticExporterTest {
     }
 
     @Test
-    void toStringOmitsEndpointUserinfoQueryAndFragment() {
+    void toStringOmitsEndpointUserinfoAndPath() {
         String text = ElasticExporter.builder()
-                .endpoint("https://user:pass@e.example:9243/base?token=secret#frag")
+                .endpoint("https://user:pass@e.example:9243/secretpath")
                 .apiKey("topsecretkey")
                 .build()
                 .toString();
         assertFalse(text.contains("user"), text);
         assertFalse(text.contains("pass"), text);
         assertFalse(text.contains("secret"), text);
-        assertFalse(text.contains("frag"), text);
         assertTrue(text.contains("https://e.example:9243"), text);
     }
 }

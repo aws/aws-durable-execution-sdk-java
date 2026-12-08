@@ -160,7 +160,8 @@ Elasticsearch dynamically maps `executionArn` as `text` with a `keyword` subfiel
 aggregations on the execution ARN use `executionArn.keyword`. For a stable mapping, create an index template that maps
 `executionArn` as `keyword` before the first export.
 
-`build()` rejects invalid configuration: `endpoint` must be an `http` or `https` URI with a host, `indexName` must be
+`build()` rejects invalid configuration: `endpoint` must be an `http` or `https` URI with a host, a valid port, and
+no query or fragment, `indexName` must be
 non-blank and must not contain `/`, `?` or `#`, `apiKey` (or `username` and `password` for basic auth) must be
 non-blank, and `maxRecordSizeBytes` must be greater than 0. `toString()` prints only the endpoint's scheme, host and
 port, so userinfo, query tokens, and credentials never reach logs.

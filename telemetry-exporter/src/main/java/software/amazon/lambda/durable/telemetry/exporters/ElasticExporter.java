@@ -99,11 +99,17 @@ public final class ElasticExporter implements TelemetryExporter {
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("endpoint must be a valid URI", e);
         }
-        if (!"http".equals(uri.getScheme()) && !"https".equals(uri.getScheme())) {
+        if (!"http".equalsIgnoreCase(uri.getScheme()) && !"https".equalsIgnoreCase(uri.getScheme())) {
             throw new IllegalArgumentException("endpoint must use the http or https scheme");
         }
         if (uri.getHost() == null) {
             throw new IllegalArgumentException("endpoint must include a host");
+        }
+        if (uri.getPort() > 65535) {
+            throw new IllegalArgumentException("endpoint port must be between 1 and 65535");
+        }
+        if (uri.getRawQuery() != null || uri.getRawFragment() != null) {
+            throw new IllegalArgumentException("endpoint must not include a query or fragment");
         }
         return uri;
     }
