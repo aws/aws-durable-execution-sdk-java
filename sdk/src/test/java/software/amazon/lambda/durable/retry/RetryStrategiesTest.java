@@ -511,4 +511,81 @@ class RetryStrategiesTest {
 
         assertFalse(decision4.shouldRetry());
     }
+
+    @Test
+    void exponentialBackoff_withPauseEvery_pausesOnMultiplesAndKeepsDelay() {
+        var strategy = RetryStrategies.exponentialBackoff(
+                6, Duration.ofSeconds(2), Duration.ofSeconds(60), 2.0, JitterStrategy.NONE, 2);
+
+        var first = strategy.makeRetryDecision(new RuntimeException("test"), 1);
+        var second = strategy.makeRetryDecision(new RuntimeException("test"), 2);
+        var third = strategy.makeRetryDecision(new RuntimeException("test"), 3);
+        var fourth = strategy.makeRetryDecision(new RuntimeException("test"), 4);
+        var exhausted = strategy.makeRetryDecision(new RuntimeException("test"), 6);
+
+        assertFalse(first.shouldPause());
+        assertTrue(second.shouldPause());
+        assertFalse(third.shouldPause());
+        assertTrue(fourth.shouldPause());
+        assertEquals(2, first.delay().toSeconds());
+        assertEquals(4, second.delay().toSeconds());
+        assertEquals(8, third.delay().toSeconds());
+        assertEquals(16, fourth.delay().toSeconds());
+        assertFalse(exhausted.shouldRetry());
+        assertFalse(exhausted.shouldPause());
+    }
+
+    @Test
+    void pauseEvery_withJitter_keepsJitteredDelay() {
+        var strategy = RetryStrategies.exponentialBackoff(
+                6, Duration.ofSeconds(10), Duration.ofSeconds(60), 2.0, JitterStrategy.FULL, 2);
+
+        var decision = strategy.makeRetryDecision(new RuntimeException("test"), 2);
+
+        assertTrue(decision.shouldPause());
+        assertTrue(decision.delay().toSeconds() >= 1 && decision.delay().toSeconds() <= 20);
+    }
+
+    @Test
+    void linearAndFixedStrategies_supportPauseEvery() {
+        var linear = RetryStrategies.linearBackoff(5, Duration.ofSeconds(1), Duration.ofSeconds(1), 2);
+        var fixed = RetryStrategies.fixedDelay(5, Duration.ofSeconds(3), 2);
+
+        assertFalse(linear.makeRetryDecision(new RuntimeException("test"), 1).shouldPause());
+        assertTrue(linear.makeRetryDecision(new RuntimeException("test"), 2).shouldPause());
+        assertEquals(
+                Duration.ofSeconds(2),
+                linear.makeRetryDecision(new RuntimeException("test"), 2).delay());
+        assertFalse(fixed.makeRetryDecision(new RuntimeException("test"), 1).shouldPause());
+        assertTrue(fixed.makeRetryDecision(new RuntimeException("test"), 2).shouldPause());
+        assertEquals(
+                Duration.ofSeconds(3),
+                fixed.makeRetryDecision(new RuntimeException("test"), 2).delay());
+    }
+
+    @Test
+    void linearBackoffWithJitter_supportsPauseEvery() {
+        var noJitter = RetryStrategies.linearBackoff(
+                6, Duration.ofSeconds(2), Duration.ofSeconds(10), Duration.ofSeconds(3), JitterStrategy.NONE, 2);
+        var fullJitter = RetryStrategies.linearBackoff(
+                6, Duration.ofSeconds(2), Duration.ofSeconds(10), Duration.ofSeconds(3), JitterStrategy.FULL, 2);
+
+        var noJitterDecision = noJitter.makeRetryDecision(new RuntimeException("test"), 2);
+        var fullJitterDecision = fullJitter.makeRetryDecision(new RuntimeException("test"), 2);
+
+        assertTrue(noJitterDecision.shouldPause());
+        assertEquals(Duration.ofSeconds(5), noJitterDecision.delay());
+        assertTrue(fullJitterDecision.shouldPause());
+        assertTrue(fullJitterDecision.delay().toSeconds() >= 1
+                && fullJitterDecision.delay().toSeconds() <= 5);
+    }
+
+    @Test
+    void pauseEvery_nonPositive_neverPauses() {
+        var zero = RetryStrategies.fixedDelay(5, Duration.ofSeconds(1), 0);
+        var negative = RetryStrategies.fixedDelay(5, Duration.ofSeconds(1), -2);
+
+        assertFalse(zero.makeRetryDecision(new RuntimeException("test"), 2).shouldPause());
+        assertFalse(negative.makeRetryDecision(new RuntimeException("test"), 2).shouldPause());
+    }
 }

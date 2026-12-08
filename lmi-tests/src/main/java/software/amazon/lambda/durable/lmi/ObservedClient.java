@@ -48,4 +48,15 @@ final class ObservedClient implements DurableExecutionClient {
             trace.event("POLL_EXIT", Map.of("callId", callId));
         }
     }
+
+    @Override
+    public void pauseExecution(String arn, String clientToken, String reason) {
+        var callId = trace.nextApiCallId();
+        trace.event("PAUSE_CALL", Map.of("callId", callId));
+        try {
+            delegate.pauseExecution(arn, clientToken, reason);
+        } finally {
+            trace.event("PAUSE_EXIT", Map.of("callId", callId));
+        }
+    }
 }

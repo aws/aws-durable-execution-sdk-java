@@ -10,6 +10,7 @@ import software.amazon.awssdk.services.lambda.model.CheckpointDurableExecutionRe
 import software.amazon.awssdk.services.lambda.model.GetDurableExecutionStateRequest;
 import software.amazon.awssdk.services.lambda.model.GetDurableExecutionStateResponse;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
+import software.amazon.awssdk.services.lambda.model.PauseDurableExecutionRequest;
 
 /**
  * Default implementation of {@link DurableExecutionClient} backed by the AWS Lambda SDK client.
@@ -40,6 +41,17 @@ public class LambdaDurableFunctionsClient implements DurableExecutionClient {
                 .build();
 
         return lambdaClient.checkpointDurableExecution(request);
+    }
+
+    @Override
+    public void pauseExecution(String arn, String clientToken, String reason) {
+        var request = PauseDurableExecutionRequest.builder()
+                .durableExecutionArn(arn)
+                .clientToken(clientToken)
+                .reason(reason)
+                .build();
+
+        lambdaClient.pauseDurableExecution(request);
     }
 
     @Override

@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 package software.amazon.lambda.durable.operation;
 
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
+import java.util.HexFormat;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Function;
 import software.amazon.awssdk.services.lambda.model.ErrorObject;
@@ -40,6 +44,15 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
 
     private final Function<StepContext, T> function;
     private final StepConfig config;
+    private final StepSemantics semantics;
+    /**
+     * The serialized result of an AT_LEAST_ONCE_ASYNC step. It is set before the SUCCEED checkpoint is sent, and the
+     * service may not have answered that checkpoint yet. It is null for a null result, so
+     * {@link #succeededWithoutWaiting} marks that it is set.
+     */
+    private volatile String unsavedResult;
+
+    private volatile boolean succeededWithoutWaiting;
 
     public StepOperation(
             OperationIdentifier operationIdentifier,
@@ -51,6 +64,8 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
 
         this.function = function;
         this.config = config;
+        this.semantics = config.semanticsPerRetryOrDefault(
+                durableContext.getDurableConfig().getDefaultStepSemantics());
     }
 
     /** Starts the operation. */
@@ -70,7 +85,7 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
             case STARTED -> {
                 if (isAtMostOnce()) {
                     // AT_MOST_ONCE: treat as interrupted, go through retry logic
-                    handleStepFailure(new StepInterruptedException(existing), attempt, null);
+                    handleStepFailure(new StepInterruptedException(existing), attempt, null, false);
                 } else {
                     // AT_LEAST_ONCE: re-execute the step
                     executeStepLogic(attempt);
@@ -127,7 +142,7 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
 
                     handleStepSucceeded(result);
                 } catch (Throwable e) {
-                    handleStepFailure(e, attempt, publishedWorker);
+                    handleStepFailure(e, attempt, publishedWorker, true);
                 }
             }
         };
@@ -160,13 +175,35 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
         var successUpdate =
                 OperationUpdate.builder().action(OperationAction.SUCCEED).payload(serializedResult.serialized());
 
+        if (semantics == StepSemantics.AT_LEAST_ONCE_ASYNC) {
+            succeedWithoutWaiting(successUpdate, serializedResult.serialized());
+            return;
+        }
+
         // sendOperationUpdate must be synchronous here. When waiting for the return of this call,
         // the context threads waiting for the result of this step operation will be wakened up and registered.
         sendOperationUpdate(successUpdate);
     }
 
+    /**
+     * Completes the step before the service answers its SUCCEED checkpoint. The end hook fires later, in
+     * onCheckpointComplete, when the service answers the SUCCEED, as for an AT_LEAST_ONCE step.
+     */
+    private void succeedWithoutWaiting(OperationUpdate.Builder successUpdate, String serializedResult) {
+        // Set before sending, so get() returns this result even if the service answers before the step completes.
+        unsavedResult = serializedResult;
+        succeededWithoutWaiting = true;
+        sendOperationUpdateInBackground(successUpdate);
+        // Completing the step wakes and registers the context threads that wait for it, as sendOperationUpdate does.
+        // If the service already answered, onCheckpointComplete completed the step and this call does nothing.
+        executionManager.completeOperation(this);
+    }
+
     private void handleStepFailure(
-            Throwable exception, int attempt, CompletableFuture<CompletableFuture<?>> publishedWorker) {
+            Throwable exception,
+            int attempt,
+            CompletableFuture<CompletableFuture<?>> publishedWorker,
+            boolean mayPause) {
         executionManager.rethrowPluginFatalIfPresent();
         exception = ExceptionHelper.unwrapCompletableFuture(exception);
         if (exception instanceof SuspendExecutionException suspendExecutionException) {
@@ -199,6 +236,12 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
                             .build());
             sendOperationUpdate(retryUpdate);
 
+            if (mayPause && retryDecision.shouldPause() && pauseAfterRetry(attempt)) {
+                // The RETRY checkpoint is saved and the service accepted the pause. End this invocation as PENDING.
+                executionManager.suspendExecution();
+                return;
+            }
+
             // Poll for READY status and then execute the step again
             pollReadyAndExecuteStepLogic(Instant.now().plusSeconds(retryDelayInSeconds), attempt + 1, publishedWorker);
         } else {
@@ -209,8 +252,53 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
         }
     }
 
+    /**
+     * Asks Lambda to pause after the RETRY checkpoint was saved. Returns false when the client cannot pause or the
+     * request fails, so the caller retries as usual.
+     */
+    private boolean pauseAfterRetry(int attempt) {
+        var stepLabel = getName() != null ? getName() : getOperationId();
+        var reason = String.format("Step \"%s\" failed attempt %d", stepLabel, attempt);
+        try {
+            getContext()
+                    .getDurableConfig()
+                    .getDurableExecutionClient()
+                    .pauseExecution(
+                            getContext().getExecutionArn(),
+                            pauseClientToken(getContext().getExecutionArn(), getOperationId(), attempt),
+                            reason);
+            return true;
+        } catch (RuntimeException e) {
+            getContext()
+                    .getLogger()
+                    .warn(
+                            "Could not pause the execution after step \"{}\" failed attempt {}. The step retries as usual.",
+                            stepLabel,
+                            attempt,
+                            e);
+            return false;
+        }
+    }
+
+    /** Stable across a re-run of this attempt, and unique across executions, steps, and attempts. */
+    static String pauseClientToken(String executionArn, String operationId, int attempt) {
+        var value = "pause:" + executionArn + ":" + operationId + ":" + attempt;
+        try {
+            var digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+            return HexFormat.of().formatHex(digest);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-256 is not available", e);
+        }
+    }
+
     @Override
     public T get() {
+        executionManager.waitForOperationCompletion(this);
+        if (succeededWithoutWaiting) {
+            // The SUCCEED checkpoint may not be answered yet, so storage may not hold the result.
+            return deserializeResult(unsavedResult);
+        }
+
         var op = waitForOperationCompletion();
 
         if (op.status() == OperationStatus.SUCCEEDED) {
@@ -236,7 +324,11 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
         }
     }
 
+    // The deprecated AT_MOST_ONCE_PER_RETRY is a separate constant with the same behavior. The deprecated
+    // AT_LEAST_ONCE_PER_RETRY needs no check, because every semantics that is not checked here behaves as
+    // at-least-once.
+    @SuppressWarnings("deprecation")
     private boolean isAtMostOnce() {
-        return config.semanticsPerRetry() == StepSemantics.AT_MOST_ONCE_PER_RETRY;
+        return semantics == StepSemantics.AT_MOST_ONCE || semantics == StepSemantics.AT_MOST_ONCE_PER_RETRY;
     }
 }
