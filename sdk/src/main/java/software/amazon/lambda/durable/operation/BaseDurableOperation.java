@@ -268,7 +268,11 @@ public abstract class BaseDurableOperation {
             // already finished is new only if it completed while the execution was suspended.
             var resultIsNew = !replayCompletedOperation.get()
                     || executionManager.isOperationUpdatedSinceLastInvocation(getOperationId());
-            if (resultIsNew && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
+            // Child contexts decide for themselves (see ChildContextOperation#get): they leave replay only if the child
+            // did.
+            if (resultIsNew
+                    && getType() != OperationType.CONTEXT
+                    && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
                 consumer.setExecutionMode();
             }
             return op;
