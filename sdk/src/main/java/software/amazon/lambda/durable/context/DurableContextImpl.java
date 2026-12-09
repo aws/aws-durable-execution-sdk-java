@@ -76,10 +76,15 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         this.parentContext = parentContext;
         this.isVirtual = isVirtual;
         // A virtual context has no operations stored under its own id (they carry the nearest real ancestor's id),
-        // so it starts in the replay state of its parent and leaves it when one of its own operations is new.
-        this.isReplaying = isVirtual && parentContext != null
-                ? parentContext.isReplaying()
-                : executionManager.hasOperationsForContext(contextId);
+        // so it replays only if its first operation, whose id is derived from the context id, was already stored when
+        // this invocation started. A branch that never ran before starts in execution mode, so its logs are written.
+        // The check reads no state shared with other threads.
+        if (isVirtual && contextId != null) {
+            var firstOperationId = OperationIdGenerator.hashOperationId(contextId + "-1");
+            this.isReplaying = executionManager.wasObservedAtInvocationStart(firstOperationId);
+        } else {
+            this.isReplaying = executionManager.hasOperationsForContext(contextId);
+        }
     }
 
     /**

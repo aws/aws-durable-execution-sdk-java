@@ -263,9 +263,12 @@ public abstract class BaseDurableOperation {
                         String.format("%s operation not found: %s", getType(), getOperationId()));
             }
             // The consuming context can differ from the operation's owner when a future crosses contexts.
-            if (replayCompletedOperation.get()
-                    && executionManager.isOperationUpdatedSinceLastInvocation(getOperationId())
-                    && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
+            // An operation that was not finished when the invocation started (a retried step, or a wait, callback or
+            // invoke still in progress) completed during this invocation, so its result is new. An operation that was
+            // already finished is new only if it completed while the execution was suspended.
+            var resultIsNew = !replayCompletedOperation.get()
+                    || executionManager.isOperationUpdatedSinceLastInvocation(getOperationId());
+            if (resultIsNew && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
                 consumer.setExecutionMode();
             }
             return op;

@@ -8,9 +8,14 @@ import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
+import software.amazon.lambda.durable.config.MapConfig;
+import software.amazon.lambda.durable.config.NestingType;
+import software.amazon.lambda.durable.config.StepConfig;
 import software.amazon.lambda.durable.model.ExecutionStatus;
+import software.amazon.lambda.durable.retry.RetryDecision;
 import software.amazon.lambda.durable.testing.LocalDurableTestRunner;
 
 /** The context must leave replay mode once the first operation that completed during suspension is consumed. */
@@ -196,6 +201,67 @@ class ReplayModeAfterSuspensionTest {
         runner.advanceTime();
         assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
         assertEquals(List.of("after retry", "after wait"), messages);
+    }
+
+    @Test
+    void stepRetriedAfterDelay_codeAfterStepIsNotReplay() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var attempts = new AtomicInteger();
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            var logger = ctx.getLogger(delegate);
+            logger.info("before step");
+            var value = ctx.step(
+                    "flaky",
+                    String.class,
+                    s -> {
+                        if (attempts.incrementAndGet() == 1) {
+                            throw new IllegalStateException("first attempt fails");
+                        }
+                        return "ok";
+                    },
+                    StepConfig.builder()
+                            .retryStrategy((error, attempt) -> RetryDecision.retry(Duration.ofSeconds(1)))
+                            .build());
+            logger.info("after step");
+            return value;
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        runner.advanceTime();
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("before step", "after step"), messages);
+    }
+
+    @Test
+    void flatMapBranchStartedAfterSuspension_logsReachTheLogger() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            ctx.map(
+                    "branches",
+                    List.of("A", "B"),
+                    String.class,
+                    (item, index, c) -> {
+                        var logger = c.getLogger(delegate);
+                        logger.info("start " + item);
+                        if (index == 0) {
+                            c.wait("pause", Duration.ofSeconds(1));
+                            logger.info("resumed " + item);
+                        }
+                        return item;
+                    },
+                    MapConfig.builder()
+                            .nestingType(NestingType.FLAT)
+                            .maxConcurrency(1)
+                            .build());
+            return "done";
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        runner.advanceTime();
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("start A", "resumed A", "start B"), messages);
     }
 
     private static Logger recordingLogger(List<String> messages) {
