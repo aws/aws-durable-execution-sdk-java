@@ -36,6 +36,7 @@ Implement `TelemetryExporter` for custom sinks. Every exporter has a builder wit
 | `AuroraExporter` | One row per execution, RDS Data API | `operations` array | 1 MB | `rdsdata` |
 | `RedshiftExporter` | One row per execution, Redshift Data API | `operations` array | 1 MB | `redshiftdata` |
 | `OpenSearchExporter` | One document per execution | `operations` array | 10 MB | `http-auth-aws`, `auth` |
+| `ElasticExporter` | One document per execution | `operations` array | 10 MB | none |
 | `FirehoseExporter` | One NDJSON record, PutRecord | `operationsFormat` | 1 MB | `firehose` |
 | `EventBridgeExporter` | One event, PutEvents | `operationsFormat` | 256 KB | `eventbridge` |
 | `SQSExporter` | One message, SendMessage | `operationsFormat` | 256 KB | `sqs` |
@@ -145,6 +146,161 @@ Domain endpoint; the index is created on first write. The document id is the exe
 ```java
 OpenSearchExporter.builder().endpoint("https://my-domain.us-east-1.es.amazonaws.com").region("us-east-1").build()
 OpenSearchExporter.builder().endpoint(url).auth(OpenSearchExporter.Auth.BASIC).username(u).password(p).build()
+```
+
+### ElasticExporter
+
+Elastic Cloud Hosted, Elastic Cloud Serverless, or self-managed Elasticsearch. Documents are written with the index API
+(`PUT /<index>/_doc/<execution ARN>`), so later exports of the same execution overwrite the document. The default auth
+is an API key: pass the `encoded` value (base64 `id:api_key`) returned by `POST /_security/api_key`. Basic auth is
+available for self-managed clusters. The exporter does not create indexes, templates, or lifecycle policies, and it does
+not retry or batch. It needs no AWS artifacts.
+
+**An index template is required before the first export.** `input`, `output` and `operations[].result` hold arbitrary
+JSON. Without a template, Elasticsearch fixes each field's type from the first value it sees. A later record whose
+`input`, `output` or operation result has a different type (string, object, number) is rejected with a 400 and
+dropped. Create this template first. Fields it does not list (`input`, `output`, `operations[].result`, `error.cause`,
+`operationsByName` and the `dropped*` fields) stay in `_source` and are not indexed, so their type can vary. With the
+template, `executionArn` is a `keyword` field: exact-match queries and aggregations use `executionArn` directly.
+
+```
+PUT _index_template/durable-execution-telemetry
+{
+  "index_patterns": [
+    "durable-execution-telemetry*"
+  ],
+  "priority": 100,
+  "template": {
+    "mappings": {
+      "dynamic": false,
+      "properties": {
+        "recordType": {
+          "type": "keyword"
+        },
+        "schemaVersion": {
+          "type": "keyword"
+        },
+        "emittedAt": {
+          "type": "date"
+        },
+        "executionArn": {
+          "type": "keyword"
+        },
+        "executionName": {
+          "type": "keyword"
+        },
+        "functionName": {
+          "type": "keyword"
+        },
+        "functionQualifier": {
+          "type": "keyword"
+        },
+        "region": {
+          "type": "keyword"
+        },
+        "accountId": {
+          "type": "keyword"
+        },
+        "status": {
+          "type": "keyword"
+        },
+        "startTime": {
+          "type": "date"
+        },
+        "endTime": {
+          "type": "date"
+        },
+        "durationMs": {
+          "type": "long"
+        },
+        "error": {
+          "properties": {
+            "name": {
+              "type": "keyword",
+              "ignore_above": 8191
+            },
+            "message": {
+              "type": "text"
+            }
+          }
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "operations": {
+          "properties": {
+            "id": {
+              "type": "keyword"
+            },
+            "name": {
+              "type": "keyword"
+            },
+            "type": {
+              "type": "keyword"
+            },
+            "subType": {
+              "type": "keyword"
+            },
+            "parentId": {
+              "type": "keyword"
+            },
+            "status": {
+              "type": "keyword"
+            },
+            "startTime": {
+              "type": "date"
+            },
+            "endTime": {
+              "type": "date"
+            },
+            "durationMs": {
+              "type": "long"
+            },
+            "attempt": {
+              "type": "long"
+            },
+            "error": {
+              "properties": {
+                "name": {
+                  "type": "keyword",
+                  "ignore_above": 8191
+                },
+                "message": {
+                  "type": "text"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+```
+
+`error.name` and `operations[].error.name` use `ignore_above: 8191`. A longer value stays in `_source` but is not indexed, so it cannot make Elasticsearch reject the record.
+
+The pattern is `durable-execution-telemetry*`. If you set another `indexName`, change `index_patterns` to match it.
+
+Privileges: the API key or user needs `index` (or `write`) on the index. For first-write auto-creation it also needs
+`auto_configure` or `create_index`.
+
+`timeoutMs` is the request timeout in milliseconds, default 10000. It also sets the connect timeout of the default HTTP
+client. An injected `httpClient` keeps its own connect settings, and the request timeout still applies to every
+request. A peer that accepts the connection and stops responding fails the export after the timeout.
+
+`build()` rejects invalid configuration: `endpoint` must be an `http` or `https` URI with a host, a valid port, and
+no query or fragment, `indexName` must be
+non-blank and must not contain `/`, `?` or `#`, `apiKey` (or `username` and `password` for basic auth) must be
+non-blank, and `maxRecordSizeBytes` must be greater than 0. `toString()` prints only the endpoint's scheme, host and
+port, so userinfo, query tokens, and credentials never reach logs.
+
+`indexName` must be a regular index or an alias, not a data stream. A data stream accepts only `create` operations, and
+the exporter's overwrite-by-id request is rejected.
+
+```java
+ElasticExporter.builder().endpoint("https://my-deployment.es.us-east-1.aws.elastic-cloud.com").apiKey(encodedKey).build()
+ElasticExporter.builder().endpoint(url).auth(ElasticExporter.Auth.BASIC).username(u).password(p).build()
 ```
 
 ### FirehoseExporter

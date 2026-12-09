@@ -32,6 +32,7 @@ public final class LocalHttpServer implements AutoCloseable {
     public final List<Captured> requests = new CopyOnWriteArrayList<>();
     volatile int status = 200;
     volatile long delayMillis = 0;
+    volatile String replyBody = "denied";
 
     public LocalHttpServer() throws IOException {
         server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
@@ -49,9 +50,11 @@ public final class LocalHttpServer implements AutoCloseable {
                     Thread.currentThread().interrupt();
                 }
             }
-            byte[] reply = "denied".getBytes(StandardCharsets.UTF_8);
-            exchange.sendResponseHeaders(status, reply.length);
-            exchange.getResponseBody().write(reply);
+            byte[] reply = replyBody.getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(status, reply.length == 0 ? -1 : reply.length);
+            if (reply.length > 0) {
+                exchange.getResponseBody().write(reply);
+            }
             exchange.close();
         });
         server.start();
