@@ -4,7 +4,9 @@ package software.amazon.lambda.durable.serde;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
 import static java.nio.file.LinkOption.NOFOLLOW_LINKS;
+import static java.nio.file.StandardOpenOption.CREATE;
 import static java.nio.file.StandardOpenOption.READ;
+import static java.nio.file.StandardOpenOption.TRUNCATE_EXISTING;
 import static java.nio.file.StandardOpenOption.WRITE;
 import static java.util.Objects.requireNonNull;
 
@@ -41,9 +43,11 @@ import software.amazon.lambda.durable.exception.SerDesException;
  * environment. A mount with delayed remote synchronization can lose payloads even after a successful local write. The
  * mount and base directory must be controlled by the application, not writable by untrusted processes.
  *
- * <p>Each write creates an immutable file so retrying or polling never changes an earlier checkpoint's value. Files are
- * not automatically deleted: retain them for the execution's full replay lifetime, then apply external cleanup.
- * Configuration is immutable; custom delegates and preview generators must support concurrent calls.
+ * <p>Each entity has one file; a later write replaces it (last write wins). Concurrent writes can leave it torn.
+ *
+ * <p>Deserialization ignores the envelope's file path and rebuilds it from the base path, execution and entity.
+ *
+ * <p>Configuration is immutable; custom delegates and preview generators must support concurrent calls.
  */
 public final class FileSystemSerDes implements SerDes {
     // Leave 1 KiB below the service's 256 KiB limit for checkpoint metadata.
@@ -106,9 +110,9 @@ public final class FileSystemSerDes implements SerDes {
         String serialized;
         try {
             serialized = envelope.has("file")
-                    ? readFile(Path.of(envelope.get("file").textValue()))
+                    ? readFile(resolveFilePath(context))
                     : envelope.get("data").textValue();
-        } catch (IOException | IllegalArgumentException e) {
+        } catch (IOException e) {
             throw new SerDesException(
                     "Cannot read filesystem payload; its shared mount must remain available for replay", e);
         }
@@ -117,43 +121,50 @@ public final class FileSystemSerDes implements SerDes {
 
     private String writeFile(String serialized, Map<String, Object> preview, SerDesContext context) throws IOException {
         var directory = executionDirectory(context.durableExecutionArn());
-        var file = Files.createTempFile(directory, encodeSegment(context.entityId()) + "-", ".json");
-        try {
-            var fields = new LinkedHashMap<String, Object>();
-            fields.put("file", file.toString());
-            if (preview != null) fields.put("preview", preview);
-            var envelope = encodeEnvelope(fields);
-            if (!fitsCheckpoint(envelope)) {
-                throw new SerDesException(
-                        "Filesystem pointer and preview exceed the 255 KiB checkpoint envelope limit");
-            }
-            writePayload(file, serialized);
-            return envelope;
-        } catch (IOException | RuntimeException | Error e) {
-            try {
-                Files.deleteIfExists(file);
-            } catch (IOException cleanupFailure) {
-                e.addSuppressed(cleanupFailure);
-            }
-            throw e;
+        var file = directory.resolve(fileName(context.entityId()));
+        var fields = new LinkedHashMap<String, Object>();
+        fields.put("file", file.toString());
+        if (preview != null) fields.put("preview", preview);
+        var envelope = encodeEnvelope(fields);
+        if (!fitsCheckpoint(envelope)) {
+            throw new SerDesException("Filesystem pointer and preview exceed the 255 KiB checkpoint envelope limit");
         }
+        writePayload(file, serialized);
+        return envelope;
     }
 
     private static void writePayload(Path file, String serialized) throws IOException {
-        // The unique file is published only by returning its pointer after the complete write and flush.
-        try (var channel = FileChannel.open(file, WRITE, NOFOLLOW_LINKS)) {
+        try (var channel = FileChannel.open(file, CREATE, WRITE, TRUNCATE_EXISTING, NOFOLLOW_LINKS)) {
             var buffer = ByteBuffer.wrap(serialized.getBytes(UTF_8));
             while (buffer.hasRemaining()) channel.write(buffer);
             channel.force(true);
         }
     }
 
+    /** Rebuilds the file path that {@link #writeFile} uses for this execution and entity. */
+    private Path resolveFilePath(SerDesContext context) {
+        var directory = basePath;
+        for (var segment : executionSegments(context.durableExecutionArn())) {
+            directory = directory.resolve(segment);
+        }
+        return directory.resolve(fileName(context.entityId()));
+    }
+
+    private String fileName(String entityId) {
+        return encodeSegment(entityId) + ".json";
+    }
+
+    private String[] executionSegments(String arn) {
+        var segments = pathEncoding == FileSystemPathEncoding.HASH ? new String[] {arn} : arn.split("/", -1);
+        for (int i = 0; i < segments.length; i++) segments[i] = encodeSegment(segments[i]);
+        return segments;
+    }
+
     private Path executionDirectory(String arn) throws IOException {
         Files.createDirectories(basePath);
         var directory = basePath;
-        var segments = pathEncoding == FileSystemPathEncoding.HASH ? new String[] {arn} : arn.split("/", -1);
-        for (var segment : segments) {
-            directory = directory.resolve(encodeSegment(segment));
+        for (var segment : executionSegments(arn)) {
+            directory = directory.resolve(segment);
             try {
                 Files.createDirectory(directory);
             } catch (FileAlreadyExistsException e) {
@@ -164,17 +175,13 @@ public final class FileSystemSerDes implements SerDes {
     }
 
     private String readFile(Path file) throws IOException {
-        var normalized = file.normalize();
-        if (!file.isAbsolute() || !normalized.startsWith(basePath) || normalized.equals(basePath)) {
-            throw new SerDesException("Filesystem payload must be within the configured base path");
-        }
         var current = basePath;
-        for (var segment : basePath.relativize(normalized)) {
+        for (var segment : basePath.relativize(file)) {
             current = current.resolve(segment);
             if (Files.isSymbolicLink(current))
                 throw new SerDesException("Filesystem payload paths cannot contain symlinks");
         }
-        try (var channel = Files.newByteChannel(normalized, READ, NOFOLLOW_LINKS);
+        try (var channel = Files.newByteChannel(file, READ, NOFOLLOW_LINKS);
                 var stream = Channels.newInputStream(channel)) {
             return new String(stream.readAllBytes(), UTF_8);
         }
