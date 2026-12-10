@@ -85,6 +85,7 @@ mvn test -Dtest=CloudBasedIntegrationTest \
 | [WaitExample](src/main/java/software/amazon/lambda/durable/examples/wait/WaitExample.java) | Suspend execution with `wait()` |
 | [RetryExample](src/main/java/software/amazon/lambda/durable/examples/step/RetryExample.java) | Configuring retry strategies |
 | [AsyncStepSemanticsExample](src/main/java/software/amazon/lambda/durable/examples/step/AsyncStepSemanticsExample.java) | `AT_LEAST_ONCE_ASYNC` (experimental) as the default step semantics, with an `AT_LEAST_ONCE` idempotency key step |
+| [DefaultRetryStrategyExample](src/main/java/software/amazon/lambda/durable/examples/step/DefaultRetryStrategyExample.java) | A handler-level default retry strategy that makes retries opt-in, with a step that sets its own |
 | [ErrorHandlingExample](src/main/java/software/amazon/lambda/durable/examples/general/ErrorHandlingExample.java) | Handling `StepFailedException` and `StepInterruptedException` |
 | [GenericTypesExample](src/main/java/software/amazon/lambda/durable/examples/general/GenericTypesExample.java) | Working with `List<T>` and `Map<K,V>` |
 | [CustomConfigExample](src/main/java/software/amazon/lambda/durable/examples/general/CustomConfigExample.java) | Custom Lambda client and SerDes |

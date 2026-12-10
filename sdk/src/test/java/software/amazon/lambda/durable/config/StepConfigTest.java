@@ -52,6 +52,17 @@ class StepConfigTest {
     }
 
     @Test
+    void testRetryStrategyOrDefault() {
+        var custom = RetryStrategies.Presets.NO_RETRY;
+        var configured = StepConfig.builder().retryStrategy(custom).build();
+        var unconfigured = StepConfig.builder().build();
+
+        assertEquals(custom, configured.retryStrategyOrDefault(RetryStrategies.Presets.LINEAR));
+        assertEquals(
+                RetryStrategies.Presets.LINEAR, unconfigured.retryStrategyOrDefault(RetryStrategies.Presets.LINEAR));
+    }
+
+    @Test
     void testSemanticsPerRetryDefaultsToAtLeastOnce() {
         var config = StepConfig.builder().build();
 
