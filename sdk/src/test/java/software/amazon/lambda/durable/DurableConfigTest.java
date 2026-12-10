@@ -31,6 +31,7 @@ import software.amazon.lambda.durable.plugin.InvocationInfo;
 import software.amazon.lambda.durable.plugin.PluginRunner;
 import software.amazon.lambda.durable.retry.JitterStrategy;
 import software.amazon.lambda.durable.retry.PollingStrategies;
+import software.amazon.lambda.durable.retry.RetryStrategies;
 import software.amazon.lambda.durable.serde.JacksonSerDes;
 import software.amazon.lambda.durable.serde.SerDes;
 
@@ -128,6 +129,46 @@ class DurableConfigTest {
 
         assertEquals(
                 StepSemantics.AT_LEAST_ONCE_ASYNC, config.toBuilder().build().getDefaultStepSemantics());
+    }
+
+    @Test
+    void testBuilder_DefaultRetryStrategyDefaultsToSdkDefault() {
+        var config =
+                DurableConfig.builder().withDurableExecutionClient(mockClient).build();
+
+        assertSame(RetryStrategies.Presets.DEFAULT, config.getDefaultRetryStrategy());
+    }
+
+    @Test
+    void testBuilder_WithDefaultRetryStrategy() {
+        var strategy = RetryStrategies.Presets.NO_RETRY;
+        var config = DurableConfig.builder()
+                .withDurableExecutionClient(mockClient)
+                .withDefaultRetryStrategy(strategy)
+                .build();
+
+        assertSame(strategy, config.getDefaultRetryStrategy());
+    }
+
+    @Test
+    void testToBuilder_KeepsDefaultRetryStrategy() {
+        var strategy = RetryStrategies.Presets.NO_RETRY;
+        var config = DurableConfig.builder()
+                .withDurableExecutionClient(mockClient)
+                .withDefaultRetryStrategy(strategy)
+                .build();
+
+        assertSame(strategy, config.toBuilder().build().getDefaultRetryStrategy());
+    }
+
+    @Test
+    void testBuilder_NullDefaultRetryStrategyUsesSdkDefault() {
+        var config = DurableConfig.builder()
+                .withDurableExecutionClient(mockClient)
+                .withDefaultRetryStrategy(null)
+                .build();
+
+        assertSame(RetryStrategies.Presets.DEFAULT, config.getDefaultRetryStrategy());
     }
 
     // Temporary: remove along with the checkpointEmptyMap flag in a future major version.
