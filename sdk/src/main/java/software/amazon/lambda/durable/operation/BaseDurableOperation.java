@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.lambda.model.OperationStatus;
 import software.amazon.awssdk.services.lambda.model.OperationType;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableFuture;
+import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.DurableOperationException;
 import software.amazon.lambda.durable.exception.IllegalDurableOperationException;
@@ -260,6 +261,19 @@ public abstract class BaseDurableOperation {
             if (op == null) {
                 throw terminateExecutionWithIllegalDurableOperationException(
                         String.format("%s operation not found: %s", getType(), getOperationId()));
+            }
+            // The consuming context can differ from the operation's owner when a future crosses contexts.
+            // An operation that was not finished when the invocation started (a retried step, or a wait, callback or
+            // invoke still in progress) completed during this invocation, so its result is new. An operation that was
+            // already finished is new only if it completed while the execution was suspended.
+            var resultIsNew = !replayCompletedOperation.get()
+                    || executionManager.isOperationUpdatedSinceLastInvocation(getOperationId());
+            // Child contexts decide for themselves (see ChildContextOperation#get): they leave replay only if the child
+            // did.
+            if (resultIsNew
+                    && getType() != OperationType.CONTEXT
+                    && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
+                consumer.setExecutionMode();
             }
             return op;
         }
