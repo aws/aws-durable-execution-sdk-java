@@ -29,6 +29,7 @@ import software.amazon.lambda.durable.execution.SuspendExecutionException;
 import software.amazon.lambda.durable.execution.ThreadType;
 import software.amazon.lambda.durable.logging.DurableLogger;
 import software.amazon.lambda.durable.model.OperationIdentifier;
+import software.amazon.lambda.durable.retry.RetryStrategy;
 import software.amazon.lambda.durable.util.ExceptionHelper;
 
 /**
@@ -45,6 +46,7 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
     private final Function<StepContext, T> function;
     private final StepConfig config;
     private final StepSemantics semantics;
+    private final RetryStrategy retryStrategy;
     /**
      * The serialized result of an AT_LEAST_ONCE_ASYNC step. It is set before the SUCCEED checkpoint is sent, and the
      * service may not have answered that checkpoint yet. It is null for a null result, so
@@ -66,6 +68,8 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
         this.config = config;
         this.semantics = config.semanticsPerRetryOrDefault(
                 durableContext.getDurableConfig().getDefaultStepSemantics());
+        this.retryStrategy =
+                config.retryStrategyOrDefault(durableContext.getDurableConfig().getDefaultRetryStrategy());
     }
 
     /** Starts the operation. */
@@ -221,7 +225,7 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
             errorObject = serializeException(exception);
         }
 
-        var retryDecision = config.retryStrategy().makeRetryDecision(exception, attempt);
+        var retryDecision = retryStrategy.makeRetryDecision(exception, attempt);
 
         if (retryDecision.shouldRetry()) {
             // Send RETRY

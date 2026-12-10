@@ -25,7 +25,17 @@ public class StepConfig {
 
     /** Returns the retry strategy for this step, or the default strategy if not specified. */
     public RetryStrategy retryStrategy() {
-        return retryStrategy != null ? retryStrategy : RetryStrategies.Presets.DEFAULT;
+        return retryStrategyOrDefault(RetryStrategies.Presets.DEFAULT);
+    }
+
+    /**
+     * Returns the retry strategy for this step, or the given default if not specified.
+     *
+     * @param defaultRetryStrategy the strategy to return when this step does not specify any
+     * @return the retry strategy of this step
+     */
+    public RetryStrategy retryStrategyOrDefault(RetryStrategy defaultRetryStrategy) {
+        return retryStrategy != null ? retryStrategy : defaultRetryStrategy;
     }
 
     /**

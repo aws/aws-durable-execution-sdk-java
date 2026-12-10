@@ -179,6 +179,21 @@ protected DurableConfig createConfiguration() {
 
 With `AT_LEAST_ONCE_ASYNC` as the default, set `AT_LEAST_ONCE` on each step whose result becomes an idempotency key or a client token for a later step.
 
+### Default Retry Strategy
+
+`DurableConfig.withDefaultRetryStrategy()` sets the retry strategy of every step that does not set its own. It applies in every context of the execution: child contexts, map and parallel items, and steps that the SDK creates, such as the submitter step of `waitForCallback`. It also applies to an `AT_MOST_ONCE` step that an earlier invocation interrupted. A step's own `retryStrategy()` wins. Without the option, steps use `RetryStrategies.Presets.DEFAULT`.
+
+```java
+@Override
+protected DurableConfig createConfiguration() {
+    return DurableConfig.builder()
+        .withDefaultRetryStrategy(RetryStrategies.Presets.NO_RETRY)
+        .build();
+}
+```
+
+With `NO_RETRY` as the default, retries are opt-in: set `retryStrategy()` on each step that should retry. `withRetry` is not a step and keeps its own `WithRetryConfig` strategy.
+
 ### Generic Types
 
 When a step returns a parameterized type like `List<User>`, use `TypeToken` to preserve the type information:
