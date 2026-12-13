@@ -79,9 +79,8 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     }
 
     /**
-     * The outer container of a callback task. Its history type is CONTEXT and its sub-type is {@code Callback}, which
-     * has no {@link OperationSubType} constant for a context operation. The enum constant used internally is
-     * RUN_IN_CHILD_CONTEXT, so child-context failure translation stays unchanged.
+     * The outer container of a callback task. Its history type is CONTEXT and its wire sub-type is {@code Callback}.
+     * The identifier keeps the RUN_IN_CHILD_CONTEXT enum constant so the operation type remains CONTEXT.
      */
     private static final class CallbackContainerOperation<T> extends ChildContextOperation<T> {
         CallbackContainerOperation(
@@ -94,8 +93,8 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         }
 
         @Override
-        protected String getSubTypeValue() {
-            return OperationSubType.CALLBACK.getValue();
+        public OperationSubType getSubType() {
+            return OperationSubType.CALLBACK;
         }
     }
 
@@ -595,11 +594,11 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             TypeToken<T> resultType,
             BiConsumer<String, StepContext> func,
             WaitForCallbackConfig config,
-            boolean dagTaskShape) {
-        // A DAG callback task gives the task name to the outer container and the wait-for-callback operation. The
+            boolean unnamedInnerOperations) {
+        // A callback container gives the task name to the outer container and the wait-for-callback operation. The
         // callback and submitter operations have no name of their own.
-        var callbackName = dagTaskShape ? null : name + WAIT_FOR_CALLBACK_CALLBACK_SUFFIX;
-        var submitterName = dagTaskShape ? null : name + WAIT_FOR_CALLBACK_SUBMITTER_SUFFIX;
+        var callbackName = unnamedInnerOperations ? null : name + WAIT_FOR_CALLBACK_CALLBACK_SUFFIX;
+        var submitterName = unnamedInnerOperations ? null : name + WAIT_FOR_CALLBACK_SUBMITTER_SUFFIX;
         var callback = childCtx.createCallback(callbackName, resultType, config.callbackConfig());
         childCtx.step(
                 submitterName,

@@ -35,6 +35,7 @@ import software.amazon.lambda.durable.execution.ThreadType;
 import software.amazon.lambda.durable.logging.DurableLogger;
 import software.amazon.lambda.durable.model.DeserializedOperationResult;
 import software.amazon.lambda.durable.model.OperationIdentifier;
+import software.amazon.lambda.durable.model.OperationSubType;
 import software.amazon.lambda.durable.util.ExceptionHelper;
 
 /**
@@ -199,7 +200,13 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         }
 
         final ErrorObject errorObject;
-        if (exception instanceof DurableOperationException opEx) {
+        var callbackWaitContext = getSubType() == OperationSubType.CALLBACK ? findWaitForCallbackContext() : null;
+        if (callbackWaitContext != null) {
+            // The callback container exposes the same failure as its inner wait-for-callback context. Store the inner
+            // error so replay sees the same error object as the native wait-for-callback operation.
+            var contextDetails = callbackWaitContext.contextDetails();
+            errorObject = contextDetails != null ? contextDetails.error() : null;
+        } else if (exception instanceof DurableOperationException opEx) {
             errorObject = opEx.getErrorObject();
         } else {
             errorObject = serializeException(exception);
@@ -255,12 +262,13 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         // throw a general failed exception if a user exception is not reconstructed
         return switch (getSubType()) {
             case WAIT_FOR_CALLBACK -> handleWaitForCallbackFailure(op);
+            case CALLBACK -> handleCallbackContainerFailure(op);
             case MAP_ITERATION -> new MapIterationFailedException(op);
             case PARALLEL_BRANCH -> new ParallelBranchFailedException(op);
             case RUN_IN_CHILD_CONTEXT, WITH_RETRY -> new ChildContextFailedException(op);
 
             // the following subtypes should not be able to reach here
-            case PARALLEL, MAP, WAIT_FOR_CONDITION, STEP, WAIT, CALLBACK, CHAINED_INVOKE ->
+            case PARALLEL, MAP, WAIT_FOR_CONDITION, STEP, WAIT, CHAINED_INVOKE ->
                 new IllegalStateException("Unexpected sub-type: " + getSubType());
         };
     }
@@ -276,7 +284,27 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     }
 
     private Throwable handleWaitForCallbackFailure(Operation failedContext) {
-        var childrenOps = getChildOperations();
+        return translateWaitForCallbackFailure(failedContext);
+    }
+
+    private Throwable handleCallbackContainerFailure(Operation failedContext) {
+        var waitContext = findWaitForCallbackContext();
+        if (waitContext == null) {
+            return new ChildContextFailedException(failedContext);
+        }
+        return translateWaitForCallbackFailure(waitContext);
+    }
+
+    private Operation findWaitForCallbackContext() {
+        return getChildOperations().stream()
+                .filter(child -> child.type() == OperationType.CONTEXT)
+                .filter(child -> OperationSubType.WAIT_FOR_CALLBACK.getValue().equals(child.subType()))
+                .findFirst()
+                .orElse(null);
+    }
+
+    private Throwable translateWaitForCallbackFailure(Operation failedContext) {
+        var childrenOps = executionManager.getChildOperations(failedContext.id());
         var callbackOp = childrenOps.stream()
                 .filter(o -> o.type() == OperationType.CALLBACK)
                 .findFirst()

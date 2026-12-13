@@ -108,14 +108,6 @@ public abstract class BaseDurableOperation {
         return operationIdentifier.subType();
     }
 
-    /**
-     * Returns the sub-type value written to checkpoints. Most operations use their {@link OperationSubType} value.
-     * Operations whose wire sub-type has no enum constant, such as the callback container, override this method.
-     */
-    protected String getSubTypeValue() {
-        return getSubType().getValue();
-    }
-
     /** Gets the unique identifier for this operation. */
     public String getOperationId() {
         return operationIdentifier.operationId();
@@ -420,7 +412,7 @@ public abstract class BaseDurableOperation {
                 executionManager.wasObservedAtInvocationStart(getOperationId()),
                 attempt,
                 getType() != null ? getType().toString() : null,
-                getSubTypeValue());
+                getSubType().getValue());
         pluginRunner.onUserFunctionStart(startInfo);
         T result;
         try {
@@ -598,7 +590,7 @@ public abstract class BaseDurableOperation {
         return builder.id(getOperationId())
                 .name(getName())
                 .type(getType())
-                .subType(getSubTypeValue())
+                .subType(getSubType().getValue())
                 .parentId(durableContext.getParentId())
                 .build();
     }
@@ -621,10 +613,10 @@ public abstract class BaseDurableOperation {
                     getOperationId(), checkpointed.name(), getName())));
         }
 
-        if (!Objects.equals(checkpointed.subType(), getSubTypeValue())) {
+        if (!Objects.equals(checkpointed.subType(), getSubType().getValue())) {
             throw terminateExecution(new NonDeterministicExecutionException(String.format(
                     "Operation subType mismatch for \"%s\". Expected \"%s\", got \"%s\"",
-                    getOperationId(), checkpointed.subType(), getSubTypeValue())));
+                    getOperationId(), checkpointed.subType(), getSubType().getValue())));
         }
     }
 
@@ -673,7 +665,7 @@ public abstract class BaseDurableOperation {
                 operationIdentifier,
                 durableContext.getParentId(),
                 getType() != null ? getType().toString() : null,
-                getSubTypeValue());
+                getSubType().getValue());
         getPluginRunner().onOperationStart(info);
     }
 
@@ -686,7 +678,7 @@ public abstract class BaseDurableOperation {
                 isReplay,
                 error,
                 getType() != null ? getType().toString() : null,
-                getSubTypeValue());
+                getSubType().getValue());
         getPluginRunner().onOperationEnd(info);
     }
 

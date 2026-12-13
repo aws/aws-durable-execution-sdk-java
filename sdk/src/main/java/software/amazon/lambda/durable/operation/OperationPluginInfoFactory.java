@@ -10,9 +10,10 @@ import software.amazon.lambda.durable.plugin.PluginInfoConverter;
 import software.amazon.lambda.durable.plugin.UserFunctionStartInfo;
 
 /**
- * Builds plugin hook payloads from the operation's effective type and sub-type. Operations whose wire sub-type has no
- * {@link software.amazon.lambda.durable.model.OperationSubType} constant override {@code getSubTypeValue()}; the
- * conversion in {@link PluginInfoConverter} only sees the enum, so this class replaces the type and sub-type fields.
+ * Builds plugin hook payloads from the operation's effective type and sub-type. The callback container overrides
+ * {@code getSubType()} because its identifier uses an internal enum constant with the CONTEXT operation type. The
+ * conversion in {@link PluginInfoConverter} only sees the identifier enum, so this class replaces the type and sub-type
+ * fields.
  *
  * <p>For every operation without an override the values are identical to the enum values.
  */
