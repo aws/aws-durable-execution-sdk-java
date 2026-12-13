@@ -108,6 +108,14 @@ public abstract class BaseDurableOperation {
         return operationIdentifier.subType();
     }
 
+    /**
+     * Returns the sub-type value written to checkpoints. Most operations use their {@link OperationSubType} value.
+     * Operations whose wire sub-type has no enum constant, such as the callback container, override this method.
+     */
+    protected String getSubTypeValue() {
+        return getSubType().getValue();
+    }
+
     /** Gets the unique identifier for this operation. */
     public String getOperationId() {
         return operationIdentifier.operationId();
@@ -406,11 +414,13 @@ public abstract class BaseDurableOperation {
      */
     protected <T> T runUserFunction(Integer attempt, Supplier<T> userFunction) {
         var pluginRunner = getPluginRunner().captureUserFunctionHooks();
-        var startInfo = PluginInfoConverter.toUserFunctionStartInfo(
+        var startInfo = OperationPluginInfoFactory.userFunctionStartInfo(
                 operationIdentifier,
                 durableContext.getParentId(),
                 executionManager.wasObservedAtInvocationStart(getOperationId()),
-                attempt);
+                attempt,
+                getType() != null ? getType().toString() : null,
+                getSubTypeValue());
         pluginRunner.onUserFunctionStart(startInfo);
         T result;
         try {
@@ -588,7 +598,7 @@ public abstract class BaseDurableOperation {
         return builder.id(getOperationId())
                 .name(getName())
                 .type(getType())
-                .subType(getSubType().getValue())
+                .subType(getSubTypeValue())
                 .parentId(durableContext.getParentId())
                 .build();
     }
@@ -611,10 +621,10 @@ public abstract class BaseDurableOperation {
                     getOperationId(), checkpointed.name(), getName())));
         }
 
-        if (!Objects.equals(checkpointed.subType(), getSubType().getValue())) {
+        if (!Objects.equals(checkpointed.subType(), getSubTypeValue())) {
             throw terminateExecution(new NonDeterministicExecutionException(String.format(
                     "Operation subType mismatch for \"%s\". Expected \"%s\", got \"%s\"",
-                    getOperationId(), checkpointed.subType(), getSubType())));
+                    getOperationId(), checkpointed.subType(), getSubTypeValue())));
         }
     }
 
@@ -658,14 +668,25 @@ public abstract class BaseDurableOperation {
 
     /** Fires onOperationStart plugin hook. */
     private void fireOnOperationStart(Operation existing) {
-        var info = PluginInfoConverter.toOperationInfo(existing, operationIdentifier, durableContext.getParentId());
+        var info = OperationPluginInfoFactory.operationInfo(
+                existing,
+                operationIdentifier,
+                durableContext.getParentId(),
+                getType() != null ? getType().toString() : null,
+                getSubTypeValue());
         getPluginRunner().onOperationStart(info);
     }
 
     /** Fires onOperationEnd plugin hook when an operation reaches terminal status. */
     protected void fireOnOperationEnd(Operation operation, Throwable error, boolean isReplay) {
-        var info = PluginInfoConverter.toOperationEndInfo(
-                operation, operationIdentifier, durableContext.getParentId(), isReplay, error);
+        var info = OperationPluginInfoFactory.operationEndInfo(
+                operation,
+                operationIdentifier,
+                durableContext.getParentId(),
+                isReplay,
+                error,
+                getType() != null ? getType().toString() : null,
+                getSubTypeValue());
         getPluginRunner().onOperationEnd(info);
     }
 

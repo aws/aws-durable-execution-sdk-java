@@ -79,6 +79,27 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     }
 
     /**
+     * The outer container of a callback task. Its history type is CONTEXT and its sub-type is {@code Callback}, which
+     * has no {@link OperationSubType} constant for a context operation. The enum constant used internally is
+     * RUN_IN_CHILD_CONTEXT, so child-context failure translation stays unchanged.
+     */
+    private static final class CallbackContainerOperation<T> extends ChildContextOperation<T> {
+        CallbackContainerOperation(
+                OperationIdentifier operationIdentifier,
+                Function<DurableContext, T> function,
+                TypeToken<T> resultTypeToken,
+                RunInChildContextConfig config,
+                DurableContextImpl durableContext) {
+            super(operationIdentifier, function, resultTypeToken, config, durableContext);
+        }
+
+        @Override
+        protected String getSubTypeValue() {
+            return OperationSubType.CALLBACK.getValue();
+        }
+    }
+
+    /**
      * Creates a root context (contextId = null)
      *
      * <p>The context itself always has a null contextId (making it a root context).
@@ -133,6 +154,38 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     @Override
     public <T> DurableFuture<T> stepAsync(
             String name, TypeToken<T> resultType, Function<StepContext, T> func, StepConfig config) {
+        return stepAsync(name, resultType, func, config, null);
+    }
+
+    /**
+     * Runs a step under a caller-supplied operation ID. The ID is hashed with the SDK's normal operation-ID hash and
+     * does not advance this context's operation counter. Package-private: this is the internal explicit-ID path used by
+     * higher-level orchestration.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the operation name
+     * @param resultType the result type
+     * @param func the step function
+     * @param config the step configuration
+     * @return a future for the step result
+     * @param <T> the result type
+     */
+    <T> DurableFuture<T> stepAsyncWithExplicitId(
+            String explicitOperationId,
+            String name,
+            TypeToken<T> resultType,
+            Function<StepContext, T> func,
+            StepConfig config) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return stepAsync(name, resultType, func, config, explicitOperationId);
+    }
+
+    private <T> DurableFuture<T> stepAsync(
+            String name,
+            TypeToken<T> resultType,
+            Function<StepContext, T> func,
+            StepConfig config,
+            String explicitOperationId) {
         Objects.requireNonNull(config, "config cannot be null");
         Objects.requireNonNull(resultType, "resultType cannot be null");
         ParameterValidator.validateOperationName(name);
@@ -140,7 +193,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         if (config.serDes() == null) {
             config = config.toBuilder().serDes(getDurableConfig().getSerDes()).build();
         }
-        var operationId = nextOperationId();
+        var operationId = operationIdFor(explicitOperationId);
 
         // Create and start step operation with TypeToken
         var operation = new StepOperation<>(
@@ -153,10 +206,28 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
 
     @Override
     public DurableFuture<Void> waitAsync(String name, Duration duration) {
+        return waitAsync(name, duration, null);
+    }
+
+    /**
+     * Runs a wait under a caller-supplied operation ID. The ID is hashed with the SDK's normal operation-ID hash and
+     * does not advance this context's operation counter.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the operation name
+     * @param duration the wait duration
+     * @return a future for the wait
+     */
+    DurableFuture<Void> waitAsyncWithExplicitId(String explicitOperationId, String name, Duration duration) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return waitAsync(name, duration, explicitOperationId);
+    }
+
+    private DurableFuture<Void> waitAsync(String name, Duration duration, String explicitOperationId) {
         ParameterValidator.validateDuration(duration, "Wait duration");
         ParameterValidator.validateOperationName(name);
 
-        var operationId = nextOperationId();
+        var operationId = operationIdFor(explicitOperationId);
 
         // Create and start wait operation
         var operation =
@@ -169,6 +240,41 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     @Override
     public <T, U> DurableFuture<T> invokeAsync(
             String name, String functionName, U payload, TypeToken<T> resultType, InvokeConfig config) {
+        return invokeAsync(name, functionName, payload, resultType, config, null);
+    }
+
+    /**
+     * Runs a chained invoke under a caller-supplied operation ID. The ID is hashed with the SDK's normal operation-ID
+     * hash and does not advance this context's operation counter.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the operation name
+     * @param functionName the function to invoke
+     * @param payload the invoke payload
+     * @param resultType the result type
+     * @param config the invoke configuration
+     * @param <T> the result type
+     * @param <U> the payload type
+     * @return a future for the invoke result
+     */
+    <T, U> DurableFuture<T> invokeAsyncWithExplicitId(
+            String explicitOperationId,
+            String name,
+            String functionName,
+            U payload,
+            TypeToken<T> resultType,
+            InvokeConfig config) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return invokeAsync(name, functionName, payload, resultType, config, explicitOperationId);
+    }
+
+    private <T, U> DurableFuture<T> invokeAsync(
+            String name,
+            String functionName,
+            U payload,
+            TypeToken<T> resultType,
+            InvokeConfig config,
+            String explicitOperationId) {
         Objects.requireNonNull(config, "config cannot be null");
         Objects.requireNonNull(resultType, "resultType cannot be null");
         ParameterValidator.validateOperationName(name);
@@ -181,7 +287,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
                     .payloadSerDes(getDurableConfig().getSerDes())
                     .build();
         }
-        var operationId = nextOperationId();
+        var operationId = operationIdFor(explicitOperationId);
 
         // Create and start invoke operation
         var operation = new InvokeOperation<>(
@@ -226,7 +332,30 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     @Override
     public <T> DurableFuture<T> runInChildContextAsync(
             String name, TypeToken<T> resultType, Function<DurableContext, T> func, RunInChildContextConfig config) {
-        return runInChildContextAsync(name, resultType, func, config, OperationSubType.RUN_IN_CHILD_CONTEXT);
+        return runInChildContextAsync(name, resultType, func, config, OperationSubType.RUN_IN_CHILD_CONTEXT, null);
+    }
+
+    /**
+     * Runs a child context under a caller-supplied operation ID. The ID is hashed with the SDK's normal operation-ID
+     * hash and does not advance this context's operation counter.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the operation name within this context
+     * @param resultType the result class for deserialization
+     * @param func the function to execute, receiving a child {@link DurableContext}
+     * @param config the configuration for the child context
+     * @param <T> the result type
+     * @return a future for the child context result
+     */
+    <T> DurableFuture<T> runInChildContextAsyncWithExplicitId(
+            String explicitOperationId,
+            String name,
+            TypeToken<T> resultType,
+            Function<DurableContext, T> func,
+            RunInChildContextConfig config) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return runInChildContextAsync(
+                name, resultType, func, config, OperationSubType.RUN_IN_CHILD_CONTEXT, explicitOperationId);
     }
 
     private <T> DurableFuture<T> runInChildContextAsync(
@@ -235,6 +364,16 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             Function<DurableContext, T> func,
             RunInChildContextConfig config,
             OperationSubType subType) {
+        return runInChildContextAsync(name, resultType, func, config, subType, null);
+    }
+
+    private <T> DurableFuture<T> runInChildContextAsync(
+            String name,
+            TypeToken<T> resultType,
+            Function<DurableContext, T> func,
+            RunInChildContextConfig config,
+            OperationSubType subType,
+            String explicitOperationId) {
         Objects.requireNonNull(resultType, "resultType cannot be null");
         Objects.requireNonNull(config, "RunInChildContextConfig cannot be null");
         ParameterValidator.validateOperationName(name);
@@ -243,7 +382,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             config = config.toBuilder().serDes(getDurableConfig().getSerDes()).build();
         }
 
-        var operationId = nextOperationId();
+        var operationId = operationIdFor(explicitOperationId);
 
         var operation = new ChildContextOperation<>(
                 OperationIdentifier.of(operationId, name, subType), func, resultType, config, this);
@@ -255,6 +394,41 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     @Override
     public <I, O> DurableFuture<MapResult<O>> mapAsync(
             String name, Collection<I> items, TypeToken<O> resultType, MapFunction<I, O> function, MapConfig config) {
+        return mapAsync(name, items, resultType, function, config, null);
+    }
+
+    /**
+     * Runs a map operation under a caller-supplied operation ID. Only the map container takes the supplied ID. Item IDs
+     * keep their native counter-based form inside the container.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the map operation name
+     * @param items the items to process
+     * @param resultType the result type per item
+     * @param function the map function
+     * @param config the map configuration
+     * @param <I> the item type
+     * @param <O> the result type per item
+     * @return a future for the map result
+     */
+    <I, O> DurableFuture<MapResult<O>> mapAsyncWithExplicitId(
+            String explicitOperationId,
+            String name,
+            Collection<I> items,
+            TypeToken<O> resultType,
+            MapFunction<I, O> function,
+            MapConfig config) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return mapAsync(name, items, resultType, function, config, explicitOperationId);
+    }
+
+    private <I, O> DurableFuture<MapResult<O>> mapAsync(
+            String name,
+            Collection<I> items,
+            TypeToken<O> resultType,
+            MapFunction<I, O> function,
+            MapConfig config,
+            String explicitOperationId) {
         Objects.requireNonNull(items, "items cannot be null");
         Objects.requireNonNull(function, "function cannot be null");
         Objects.requireNonNull(resultType, "resultType cannot be null");
@@ -269,7 +443,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         // Convert to List for deterministic index-based access
         var itemList = List.copyOf(items);
         var iterationNames = MapOperation.resolveIterationNames(name, itemList, config);
-        var operationId = nextOperationId();
+        var operationId = operationIdFor(explicitOperationId);
 
         var operation = new MapOperation<>(
                 OperationIdentifier.of(operationId, name, OperationSubType.MAP),
@@ -285,8 +459,26 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
 
     @Override
     public ParallelDurableFuture parallel(String name, ParallelConfig config) {
+        return parallel(name, config, null);
+    }
+
+    /**
+     * Runs a parallel operation under a caller-supplied operation ID. Only the parallel container takes the supplied
+     * ID. Branch IDs keep their native counter-based form inside the container.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the parallel operation name
+     * @param config the parallel configuration
+     * @return a future for adding branches and reading the aggregate result
+     */
+    ParallelDurableFuture parallelWithExplicitId(String explicitOperationId, String name, ParallelConfig config) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return parallel(name, config, explicitOperationId);
+    }
+
+    private ParallelDurableFuture parallel(String name, ParallelConfig config, String explicitOperationId) {
         Objects.requireNonNull(config, "config cannot be null");
-        var operationId = nextOperationId();
+        var operationId = operationIdFor(explicitOperationId);
 
         var parallelOp = new ParallelOperation(
                 OperationIdentifier.of(operationId, name, OperationSubType.PARALLEL),
@@ -305,11 +497,48 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             TypeToken<T> resultType,
             BiConsumer<String, StepContext> func,
             WaitForCallbackConfig waitForCallbackConfig) {
+        return waitForCallbackAsync(name, resultType, func, waitForCallbackConfig, null);
+    }
+
+    /**
+     * Runs a callback task under a caller-supplied operation ID. Only the outer callback container takes the supplied
+     * ID. The wait-for-callback operation and its callback and submitter operations keep their native shape inside it.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the task name
+     * @param resultType the callback result type
+     * @param func the submitter function, receiving the callback ID
+     * @param waitForCallbackConfig the callback configuration
+     * @param <T> the callback result type
+     * @return a future for the callback result
+     */
+    <T> DurableFuture<T> waitForCallbackAsyncWithExplicitId(
+            String explicitOperationId,
+            String name,
+            TypeToken<T> resultType,
+            BiConsumer<String, StepContext> func,
+            WaitForCallbackConfig waitForCallbackConfig) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return waitForCallbackAsync(name, resultType, func, waitForCallbackConfig, explicitOperationId);
+    }
+
+    private <T> DurableFuture<T> waitForCallbackAsync(
+            String name,
+            TypeToken<T> resultType,
+            BiConsumer<String, StepContext> func,
+            WaitForCallbackConfig waitForCallbackConfig,
+            String explicitOperationId) {
         Objects.requireNonNull(resultType, "resultType cannot be null");
         Objects.requireNonNull(waitForCallbackConfig, "waitForCallbackConfig cannot be null");
-        // waitForCallback adds a suffix for the callback operation name and the submitter operation name so
-        // the length restriction of waitForCallback name is different from the other operations.
-        ParameterValidator.validateOperationName(name, MAX_WAIT_FOR_CALLBACK_NAME_LENGTH);
+        if (explicitOperationId == null) {
+            // waitForCallback adds a suffix for the callback operation name and the submitter operation name so
+            // the length restriction of waitForCallback name is different from the other operations.
+            ParameterValidator.validateOperationName(name, MAX_WAIT_FOR_CALLBACK_NAME_LENGTH);
+        } else {
+            // The explicit-ID path gives the inner callback and submitter no names, so the task name needs only the
+            // standard validation.
+            ParameterValidator.validateOperationName(name);
+        }
 
         var finalWaitForCallbackConfig = waitForCallbackConfig.stepConfig().serDes() == null
                 ? waitForCallbackConfig.toBuilder()
@@ -318,29 +547,69 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
                                 .build())
                         .build()
                 : waitForCallbackConfig;
+        var childContextConfig = RunInChildContextConfig.builder()
+                .serDes(finalWaitForCallbackConfig.stepConfig().serDes())
+                .build();
 
-        return runInChildContextAsync(
+        if (explicitOperationId == null) {
+            return runInChildContextAsync(
+                    name,
+                    resultType,
+                    childCtx -> runWaitForCallback(childCtx, name, resultType, func, finalWaitForCallbackConfig, false),
+                    childContextConfig,
+                    OperationSubType.WAIT_FOR_CALLBACK);
+        }
+
+        var operation = new CallbackContainerOperation<>(
+                OperationIdentifier.of(
+                        operationIdFor(explicitOperationId), name, OperationSubType.RUN_IN_CHILD_CONTEXT),
+                childCtx -> runWaitForCallbackOperation(childCtx, name, resultType, func, finalWaitForCallbackConfig),
+                resultType,
+                childContextConfig,
+                this);
+        operation.execute();
+        return operation;
+    }
+
+    private <T> T runWaitForCallbackOperation(
+            DurableContext childCtx,
+            String name,
+            TypeToken<T> resultType,
+            BiConsumer<String, StepContext> func,
+            WaitForCallbackConfig config) {
+        var context = (DurableContextImpl) childCtx;
+        var inner = context.runInChildContextAsync(
                 name,
                 resultType,
-                childCtx -> {
-                    var callback = childCtx.createCallback(
-                            name + WAIT_FOR_CALLBACK_CALLBACK_SUFFIX,
-                            resultType,
-                            finalWaitForCallbackConfig.callbackConfig());
-                    childCtx.step(
-                            name + WAIT_FOR_CALLBACK_SUBMITTER_SUFFIX,
-                            Void.class,
-                            stepCtx -> {
-                                func.accept(callback.callbackId(), stepCtx);
-                                return null;
-                            },
-                            finalWaitForCallbackConfig.stepConfig());
-                    return callback.get();
-                },
+                innerCtx -> runWaitForCallback(innerCtx, name, resultType, func, config, true),
                 RunInChildContextConfig.builder()
-                        .serDes(finalWaitForCallbackConfig.stepConfig().serDes())
+                        .serDes(config.stepConfig().serDes())
                         .build(),
                 OperationSubType.WAIT_FOR_CALLBACK);
+        return inner.get();
+    }
+
+    private <T> T runWaitForCallback(
+            DurableContext childCtx,
+            String name,
+            TypeToken<T> resultType,
+            BiConsumer<String, StepContext> func,
+            WaitForCallbackConfig config,
+            boolean dagTaskShape) {
+        // A DAG callback task gives the task name to the outer container and the wait-for-callback operation. The
+        // callback and submitter operations have no name of their own.
+        var callbackName = dagTaskShape ? null : name + WAIT_FOR_CALLBACK_CALLBACK_SUFFIX;
+        var submitterName = dagTaskShape ? null : name + WAIT_FOR_CALLBACK_SUBMITTER_SUFFIX;
+        var callback = childCtx.createCallback(callbackName, resultType, config.callbackConfig());
+        childCtx.step(
+                submitterName,
+                Void.class,
+                stepCtx -> {
+                    func.accept(callback.callbackId(), stepCtx);
+                    return null;
+                },
+                config.stepConfig());
+        return callback.get();
     }
 
     @Override
@@ -349,6 +618,37 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             TypeToken<T> resultType,
             BiFunction<T, StepContext, WaitForConditionResult<T>> checkFunc,
             WaitForConditionConfig<T> config) {
+        return waitForConditionAsync(name, resultType, checkFunc, config, null);
+    }
+
+    /**
+     * Runs a wait-for-condition operation under a caller-supplied operation ID. The ID is hashed with the SDK's normal
+     * operation-ID hash and does not advance this context's operation counter.
+     *
+     * @param explicitOperationId the logical operation ID supplied by the caller
+     * @param name the operation name
+     * @param resultType the result type
+     * @param checkFunc the condition check function
+     * @param config the wait-for-condition configuration
+     * @param <T> the result type
+     * @return a future for the condition result
+     */
+    <T> DurableFuture<T> waitForConditionAsyncWithExplicitId(
+            String explicitOperationId,
+            String name,
+            TypeToken<T> resultType,
+            BiFunction<T, StepContext, WaitForConditionResult<T>> checkFunc,
+            WaitForConditionConfig<T> config) {
+        Objects.requireNonNull(explicitOperationId, "explicitOperationId cannot be null");
+        return waitForConditionAsync(name, resultType, checkFunc, config, explicitOperationId);
+    }
+
+    private <T> DurableFuture<T> waitForConditionAsync(
+            String name,
+            TypeToken<T> resultType,
+            BiFunction<T, StepContext, WaitForConditionResult<T>> checkFunc,
+            WaitForConditionConfig<T> config,
+            String explicitOperationId) {
         Objects.requireNonNull(config, "config cannot be null");
         Objects.requireNonNull(resultType, "resultType cannot be null");
         Objects.requireNonNull(checkFunc, "checkFunc cannot be null");
@@ -357,7 +657,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         if (config.serDes() == null) {
             config = config.toBuilder().serDes(getDurableConfig().getSerDes()).build();
         }
-        var operationId = nextOperationId();
+        var operationId = operationIdFor(explicitOperationId);
 
         var operation = new WaitForConditionOperation<>(
                 OperationIdentifier.of(operationId, name, OperationSubType.WAIT_FOR_CONDITION),
@@ -439,6 +739,21 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      */
     private String nextOperationId() {
         return operationIdGenerator.nextOperationId();
+    }
+
+    /**
+     * Returns the operation ID for a call. A normal call takes the next counter ID. An explicit-ID call hashes the
+     * supplied logical ID with the same entity-ID hash as counter IDs and does not touch the counter.
+     *
+     * <p>Replay-mode handling in this SDK is keyed by operation-ID lookup, not by peeking the next counter ID. The
+     * explicit path therefore needs no separate replay-mode guard: {@code BaseDurableOperation.execute()} resolves the
+     * supplied ID against the checkpoint log exactly as it does for a counter ID.
+     */
+    private String operationIdFor(String explicitOperationId) {
+        if (explicitOperationId != null) {
+            return OperationIdGenerator.hashOperationId(explicitOperationId);
+        }
+        return nextOperationId();
     }
 
     /** Returns whether this context is currently in replay mode. */
