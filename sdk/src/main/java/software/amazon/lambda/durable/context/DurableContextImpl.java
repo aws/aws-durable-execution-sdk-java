@@ -81,15 +81,25 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     /**
      * The outer container of a callback task. Its history type is CONTEXT and its wire sub-type is {@code Callback}.
      * The identifier keeps the RUN_IN_CHILD_CONTEXT enum constant so the operation type remains CONTEXT.
+     *
+     * <p>The container stores the inner wait-for-callback payload unchanged. The caller-facing {@code get()} then
+     * applies the step serdes once, at the same layer as the native wait-for-callback path.
      */
     private static final class CallbackContainerOperation<T> extends ChildContextOperation<T> {
         CallbackContainerOperation(
                 OperationIdentifier operationIdentifier,
-                Function<DurableContext, T> function,
+                Function<DurableContext, ChildContextOperation<T>> innerOperation,
                 TypeToken<T> resultTypeToken,
                 RunInChildContextConfig config,
                 DurableContextImpl durableContext) {
-            super(operationIdentifier, function, resultTypeToken, config, durableContext);
+            super(
+                    operationIdentifier,
+                    (Function<DurableContext, ?>)
+                            childContext -> serializedResultOf(innerOperation.apply(childContext)),
+                    resultTypeToken,
+                    config,
+                    durableContext,
+                    true);
         }
 
         @Override
@@ -570,14 +580,15 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         return operation;
     }
 
-    private <T> T runWaitForCallbackOperation(
+    @SuppressWarnings("unchecked")
+    private <T> ChildContextOperation<T> runWaitForCallbackOperation(
             DurableContext childCtx,
             String name,
             TypeToken<T> resultType,
             BiConsumer<String, StepContext> func,
             WaitForCallbackConfig config) {
         var context = (DurableContextImpl) childCtx;
-        var inner = context.runInChildContextAsync(
+        return (ChildContextOperation<T>) context.runInChildContextAsync(
                 name,
                 resultType,
                 innerCtx -> runWaitForCallback(innerCtx, name, resultType, func, config, true),
@@ -585,7 +596,6 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
                         .serDes(config.stepConfig().serDes())
                         .build(),
                 OperationSubType.WAIT_FOR_CALLBACK);
-        return inner.get();
     }
 
     private <T> T runWaitForCallback(

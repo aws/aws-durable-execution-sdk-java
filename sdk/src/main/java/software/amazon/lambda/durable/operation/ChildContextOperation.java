@@ -52,9 +52,21 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
 
     private static final int LARGE_RESULT_THRESHOLD = 256 * 1024;
 
-    private final Function<DurableContext, T> function;
+    /**
+     * The serialized result of a child context, with its deserialized form when already available.
+     *
+     * <p>This is an internal value passed between the explicit-ID callback container and its inner wait-for-callback
+     * context. It is not part of the public API.
+     */
+    protected record SerializedChildContextResult(String serialized, Object deserialized, boolean hasDeserialized) {}
+
+    private final Function<DurableContext, ?> function;
+    private final boolean rawResult;
     private final AtomicBoolean replayChildren = new AtomicBoolean(false);
     private final AtomicReference<DeserializedOperationResult<T>> cachedOperationResult = new AtomicReference<>(null);
+    private String serializedChildResult;
+    private Object deserializedChildResult;
+    private boolean childResultCaptured;
 
     // child context for RunInChildContext
     public ChildContextOperation(
@@ -74,6 +86,34 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             RunInChildContextConfig config,
             DurableContextImpl durableContext,
             ConcurrencyOperation<?> parentOperation) {
+        this(operationIdentifier, function, resultTypeToken, config, durableContext, parentOperation, false, true);
+    }
+
+    /**
+     * Creates a child context whose function returns a {@link SerializedChildContextResult} instead of a decoded value.
+     *
+     * <p>This is for internal operation wrappers that must preserve an inner operation's payload exactly. Normal child
+     * contexts use the public constructors.
+     */
+    protected ChildContextOperation(
+            OperationIdentifier operationIdentifier,
+            Function<DurableContext, ?> function,
+            TypeToken<T> resultTypeToken,
+            RunInChildContextConfig config,
+            DurableContextImpl durableContext,
+            boolean rawResult) {
+        this(operationIdentifier, function, resultTypeToken, config, durableContext, null, rawResult, true);
+    }
+
+    private ChildContextOperation(
+            OperationIdentifier operationIdentifier,
+            Function<DurableContext, ?> function,
+            TypeToken<T> resultTypeToken,
+            RunInChildContextConfig config,
+            DurableContextImpl durableContext,
+            ConcurrencyOperation<?> parentOperation,
+            boolean rawResult,
+            boolean ignored) {
         super(
                 operationIdentifier,
                 resultTypeToken,
@@ -82,6 +122,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
                 parentOperation,
                 config.isVirtual());
         this.function = function;
+        this.rawResult = rawResult;
     }
 
     /** Starts the operation. */
@@ -138,7 +179,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
                 try {
                     // Run the user function inside the plugin hook boundary (attempt is null for contexts)
                     // so a failure is reported through onUserFunctionEnd; checkpointing stays outside.
-                    T result = runUserFunction(null, () -> function.apply(childContext));
+                    Object result = runUserFunction(null, () -> function.apply(childContext));
 
                     handleChildContextSuccess(result);
                 } catch (Throwable e) {
@@ -151,24 +192,72 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         runUserHandler(userHandler, ThreadType.CONTEXT);
     }
 
-    private void handleChildContextSuccess(T result) {
-        var serializedResult = serializeAndDeserializeResult(result);
+    private void handleChildContextSuccess(Object result) {
+        if (rawResult) {
+            handleRawChildContextSuccess((SerializedChildContextResult) result);
+            return;
+        }
 
-        if (replayChildren.get() || isVirtual || parentOperation != null && parentOperation.isOperationCompleted()) {
+        var serializedResult = serializeAndDeserializeResult(castResult(result));
+        childResultCaptured = true;
+        serializedChildResult = serializedResult.serialized();
+        deserializedChildResult = serializedResult.deserialized();
+        completeChildContext(serializedResult.deserialized(), serializedResult.serialized());
+    }
+
+    private void handleRawChildContextSuccess(SerializedChildContextResult serializedResult) {
+        childResultCaptured = true;
+        serializedChildResult = serializedResult.serialized();
+        deserializedChildResult = serializedResult.deserialized();
+        completeChildContextWithSerializedResult(serializedResult);
+    }
+
+    @SuppressWarnings("unchecked")
+    private T castResult(Object result) {
+        return (T) result;
+    }
+
+    private void completeChildContextWithSerializedResult(SerializedChildContextResult serializedResult) {
+        if (shouldSkipCheckpoint()) {
+            completeChildContext(deserializeRawResult(serializedResult), serializedResult.serialized());
+            return;
+        }
+
+        var serialized = serializedResult.serialized();
+        if (serialized == null || serialized.getBytes(StandardCharsets.UTF_8).length < LARGE_RESULT_THRESHOLD) {
+            checkpointSuccess(null, serialized);
+        } else {
+            checkpointSuccess(deserializeRawResult(serializedResult), serialized);
+        }
+    }
+
+    private void completeChildContext(T result, String serialized) {
+        if (shouldSkipCheckpoint()) {
             // Skip checkpointing if
             // - parent ConcurrencyOperation has already completed, preventing race conditions where a child finishes
-            // after the parent has already completed.
+            //   after the parent has already completed.
             // - replaying a SUCCEEDED child with replayChildren=true — skip checkpointing.
             // - nestingType is FLAT
             // Mark the completableFuture completed so get() doesn't block waiting for a checkpoint response.
-            cachedOperationResult.set(DeserializedOperationResult.succeeded(serializedResult.deserialized()));
+            cachedOperationResult.set(DeserializedOperationResult.succeeded(result));
             if (isVirtual) {
                 fireOnOperationEnd(null, null, false);
             }
             markAlreadyCompleted();
         } else {
-            checkpointSuccess(serializedResult.deserialized(), serializedResult.serialized());
+            checkpointSuccess(result, serialized);
         }
+    }
+
+    private boolean shouldSkipCheckpoint() {
+        return replayChildren.get() || isVirtual || parentOperation != null && parentOperation.isOperationCompleted();
+    }
+
+    @SuppressWarnings("unchecked")
+    private T deserializeRawResult(SerializedChildContextResult serializedResult) {
+        return serializedResult.hasDeserialized()
+                ? (T) serializedResult.deserialized()
+                : deserializeResult(serializedResult.serialized());
     }
 
     private void checkpointSuccess(T result, String serialized) {
@@ -250,6 +339,38 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             ExceptionHelper.sneakyThrow(translateException(op, errorObject));
             return null;
         }
+    }
+
+    /**
+     * Returns the stored result payload of a child context without deserializing it.
+     *
+     * <p>This exists for internal wrappers that need to preserve an inner operation's payload. The callback container
+     * calls it on its inner wait-for-callback context, then checkpoints the same payload at its own layer.
+     */
+    protected static <T> SerializedChildContextResult serializedResultOf(ChildContextOperation<T> operation) {
+        return operation.serializedChildContextResult();
+    }
+
+    private SerializedChildContextResult serializedChildContextResult() {
+        var op = waitForOperationCompletion();
+        var cached = cachedOperationResult.get();
+        if (cached != null && cached.status() != OperationStatus.SUCCEEDED) {
+            cached.get();
+        }
+
+        if (op.status() == OperationStatus.SUCCEEDED) {
+            if (childResultCaptured) {
+                return new SerializedChildContextResult(serializedChildResult, deserializedChildResult, true);
+            }
+            var contextDetails = op.contextDetails();
+            var serialized = contextDetails != null ? contextDetails.result() : null;
+            return new SerializedChildContextResult(serialized, null, false);
+        }
+
+        var contextDetails = op.contextDetails();
+        var errorObject = contextDetails != null ? contextDetails.error() : null;
+        ExceptionHelper.sneakyThrow(translateException(op, errorObject));
+        return null;
     }
 
     private Throwable translateException(Operation op, ErrorObject errorObject) {
