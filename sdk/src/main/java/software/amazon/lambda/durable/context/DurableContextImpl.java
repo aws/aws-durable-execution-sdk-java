@@ -94,12 +94,19 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
                 DurableContextImpl durableContext) {
             super(
                     operationIdentifier,
-                    (Function<DurableContext, ?>)
-                            childContext -> serializedResultOf(innerOperation.apply(childContext)),
+                    CallbackContainerOperation.returningInnerOperation(innerOperation),
                     resultTypeToken,
                     config,
-                    durableContext,
-                    true);
+                    durableContext);
+        }
+
+        /** The outer container needs the inner operation, not its decoded value. */
+        @SuppressWarnings("unchecked")
+        private static <T> Function<DurableContext, T> returningInnerOperation(
+                Function<DurableContext, ChildContextOperation<T>> innerOperation) {
+            Function<DurableContext, ChildContextOperation<T>> rawFunction =
+                    childContext -> innerOperation.apply(childContext);
+            return (Function<DurableContext, T>) (Function<?, ?>) rawFunction;
         }
 
         @Override

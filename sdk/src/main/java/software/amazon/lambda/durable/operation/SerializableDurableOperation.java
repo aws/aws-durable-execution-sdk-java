@@ -86,8 +86,23 @@ public abstract class SerializableDurableOperation<T> extends BaseDurableOperati
      * @throws SerDesException if deserialization fails
      */
     protected T deserializeResult(String result) {
+        return deserializeResult(result, serDesContext("result"));
+    }
+
+    /**
+     * Deserializes a result string with the context identity that was used to serialize it.
+     *
+     * <p>Internal operation wrappers use this when they carry an inner operation's payload. The caller-facing read must
+     * use the producer's identity, not the wrapper's.
+     *
+     * @param result the serialized result string
+     * @param context the context identity the result was serialized with
+     * @return the deserialized result
+     * @throws SerDesException if deserialization fails
+     */
+    T deserializeResult(String result, SerDesContext context) {
         try {
-            return resultSerDes.deserialize(result, resultTypeToken, serDesContext("result"));
+            return resultSerDes.deserialize(result, resultTypeToken, context);
         } catch (SerDesException e) {
             logger.warn(
                     "Failed to deserialize {} result for operation name '{}'. Ensure the result is properly encoded.",
@@ -118,11 +133,21 @@ public abstract class SerializableDurableOperation<T> extends BaseDurableOperati
      * @param throwable the exception to serialize
      * @return the serialized error object
      */
-    @SuppressWarnings("ThrowableNotThrown")
     protected ErrorObject serializeException(Throwable throwable) {
-        var error = ExceptionHelper.buildErrorObject(throwable, resultSerDes, serDesContext("exception"));
+        return serializeException(throwable, serDesContext("exception"));
+    }
+
+    /**
+     * Serializes a throwable with the context identity that must be used to read it back.
+     *
+     * @param throwable the exception to serialize
+     * @param context the context identity to serialize the error with
+     * @return the serialized error object
+     */
+    ErrorObject serializeException(Throwable throwable, SerDesContext context) {
+        var error = ExceptionHelper.buildErrorObject(throwable, resultSerDes, context);
         if (shouldDeserializeAfterSerialization()) {
-            deserializeException(error);
+            deserializeException(error, context);
         }
         return error;
     }
@@ -140,6 +165,17 @@ public abstract class SerializableDurableOperation<T> extends BaseDurableOperati
      * @return the reconstructed throwable, or null if reconstruction is not possible
      */
     protected Throwable deserializeException(ErrorObject errorObject) {
+        return deserializeException(errorObject, serDesContext("exception"));
+    }
+
+    /**
+     * Deserializes an error object with the context identity that was used to serialize it.
+     *
+     * @param errorObject the serialized error object
+     * @param context the context identity the error was serialized with
+     * @return the reconstructed throwable, or null if reconstruction is not possible
+     */
+    Throwable deserializeException(ErrorObject errorObject, SerDesContext context) {
         Throwable original = null;
         if (errorObject == null) {
             return original;
@@ -155,9 +191,7 @@ public abstract class SerializableDurableOperation<T> extends BaseDurableOperati
             Class<?> exceptionClass = Class.forName(errorType);
             if (Throwable.class.isAssignableFrom(exceptionClass)) {
                 original = resultSerDes.deserialize(
-                        errorData,
-                        TypeToken.get(exceptionClass.asSubclass(Throwable.class)),
-                        serDesContext("exception"));
+                        errorData, TypeToken.get(exceptionClass.asSubclass(Throwable.class)), context);
 
                 if (original != null) {
                     original.setStackTrace(ExceptionHelper.deserializeStackTrace(errorObject.stackTrace()));
