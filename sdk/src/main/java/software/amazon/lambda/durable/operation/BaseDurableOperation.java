@@ -406,13 +406,11 @@ public abstract class BaseDurableOperation {
      */
     protected <T> T runUserFunction(Integer attempt, Supplier<T> userFunction) {
         var pluginRunner = getPluginRunner().captureUserFunctionHooks();
-        var startInfo = OperationPluginInfoFactory.userFunctionStartInfo(
+        var startInfo = PluginInfoConverter.toUserFunctionStartInfo(
                 operationIdentifier,
                 durableContext.getParentId(),
                 executionManager.wasObservedAtInvocationStart(getOperationId()),
-                attempt,
-                getType() != null ? getType().toString() : null,
-                getSubType().getValue());
+                attempt);
         pluginRunner.onUserFunctionStart(startInfo);
         T result;
         try {
@@ -616,7 +614,7 @@ public abstract class BaseDurableOperation {
         if (!Objects.equals(checkpointed.subType(), getSubType().getValue())) {
             throw terminateExecution(new NonDeterministicExecutionException(String.format(
                     "Operation subType mismatch for \"%s\". Expected \"%s\", got \"%s\"",
-                    getOperationId(), checkpointed.subType(), getSubType().getValue())));
+                    getOperationId(), checkpointed.subType(), getSubType())));
         }
     }
 
@@ -660,25 +658,14 @@ public abstract class BaseDurableOperation {
 
     /** Fires onOperationStart plugin hook. */
     private void fireOnOperationStart(Operation existing) {
-        var info = OperationPluginInfoFactory.operationInfo(
-                existing,
-                operationIdentifier,
-                durableContext.getParentId(),
-                getType() != null ? getType().toString() : null,
-                getSubType().getValue());
+        var info = PluginInfoConverter.toOperationInfo(existing, operationIdentifier, durableContext.getParentId());
         getPluginRunner().onOperationStart(info);
     }
 
     /** Fires onOperationEnd plugin hook when an operation reaches terminal status. */
     protected void fireOnOperationEnd(Operation operation, Throwable error, boolean isReplay) {
-        var info = OperationPluginInfoFactory.operationEndInfo(
-                operation,
-                operationIdentifier,
-                durableContext.getParentId(),
-                isReplay,
-                error,
-                getType() != null ? getType().toString() : null,
-                getSubType().getValue());
+        var info = PluginInfoConverter.toOperationEndInfo(
+                operation, operationIdentifier, durableContext.getParentId(), isReplay, error);
         getPluginRunner().onOperationEnd(info);
     }
 

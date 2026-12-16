@@ -79,43 +79,6 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     }
 
     /**
-     * The outer container of a callback task. Its history type is CONTEXT and its wire sub-type is {@code Callback}.
-     * The identifier keeps the RUN_IN_CHILD_CONTEXT enum constant so the operation type remains CONTEXT.
-     *
-     * <p>The container stores the inner wait-for-callback payload unchanged. The caller-facing {@code get()} then
-     * applies the step serdes once, at the same layer as the native wait-for-callback path.
-     */
-    private static final class CallbackContainerOperation<T> extends ChildContextOperation<T> {
-        CallbackContainerOperation(
-                OperationIdentifier operationIdentifier,
-                Function<DurableContext, ChildContextOperation<T>> innerOperation,
-                TypeToken<T> resultTypeToken,
-                RunInChildContextConfig config,
-                DurableContextImpl durableContext) {
-            super(
-                    operationIdentifier,
-                    CallbackContainerOperation.returningInnerOperation(innerOperation),
-                    resultTypeToken,
-                    config,
-                    durableContext);
-        }
-
-        /** The outer container needs the inner operation, not its decoded value. */
-        @SuppressWarnings("unchecked")
-        private static <T> Function<DurableContext, T> returningInnerOperation(
-                Function<DurableContext, ChildContextOperation<T>> innerOperation) {
-            Function<DurableContext, ChildContextOperation<T>> rawFunction =
-                    childContext -> innerOperation.apply(childContext);
-            return (Function<DurableContext, T>) (Function<?, ?>) rawFunction;
-        }
-
-        @Override
-        public OperationSubType getSubType() {
-            return OperationSubType.CALLBACK;
-        }
-    }
-
-    /**
      * Creates a root context (contextId = null)
      *
      * <p>The context itself always has a null contextId (making it a root context).
@@ -517,8 +480,8 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     }
 
     /**
-     * Runs a callback task under a caller-supplied operation ID. Only the outer callback container takes the supplied
-     * ID. The wait-for-callback operation and its callback and submitter operations keep their native shape inside it.
+     * Runs a callback task under a caller-supplied operation ID. The native wait-for-callback child context takes the
+     * supplied ID. Its callback and submitter operations keep their native shape and counter IDs.
      *
      * @param explicitOperationId the logical operation ID supplied by the caller
      * @param name the task name
@@ -546,15 +509,9 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             String explicitOperationId) {
         Objects.requireNonNull(resultType, "resultType cannot be null");
         Objects.requireNonNull(waitForCallbackConfig, "waitForCallbackConfig cannot be null");
-        if (explicitOperationId == null) {
-            // waitForCallback adds a suffix for the callback operation name and the submitter operation name so
-            // the length restriction of waitForCallback name is different from the other operations.
-            ParameterValidator.validateOperationName(name, MAX_WAIT_FOR_CALLBACK_NAME_LENGTH);
-        } else {
-            // The explicit-ID path gives the inner callback and submitter no names, so the task name needs only the
-            // standard validation.
-            ParameterValidator.validateOperationName(name);
-        }
+        // waitForCallback adds a suffix for the callback operation name and the submitter operation name so the length
+        // restriction of waitForCallback name is different from the other operations.
+        ParameterValidator.validateOperationName(name, MAX_WAIT_FOR_CALLBACK_NAME_LENGTH);
 
         var finalWaitForCallbackConfig = waitForCallbackConfig.stepConfig().serDes() == null
                 ? waitForCallbackConfig.toBuilder()
@@ -567,42 +524,13 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
                 .serDes(finalWaitForCallbackConfig.stepConfig().serDes())
                 .build();
 
-        if (explicitOperationId == null) {
-            return runInChildContextAsync(
-                    name,
-                    resultType,
-                    childCtx -> runWaitForCallback(childCtx, name, resultType, func, finalWaitForCallbackConfig, false),
-                    childContextConfig,
-                    OperationSubType.WAIT_FOR_CALLBACK);
-        }
-
-        var operation = new CallbackContainerOperation<>(
-                OperationIdentifier.of(
-                        operationIdFor(explicitOperationId), name, OperationSubType.RUN_IN_CHILD_CONTEXT),
-                childCtx -> runWaitForCallbackOperation(childCtx, name, resultType, func, finalWaitForCallbackConfig),
-                resultType,
-                childContextConfig,
-                this);
-        operation.execute();
-        return operation;
-    }
-
-    @SuppressWarnings("unchecked")
-    private <T> ChildContextOperation<T> runWaitForCallbackOperation(
-            DurableContext childCtx,
-            String name,
-            TypeToken<T> resultType,
-            BiConsumer<String, StepContext> func,
-            WaitForCallbackConfig config) {
-        var context = (DurableContextImpl) childCtx;
-        return (ChildContextOperation<T>) context.runInChildContextAsync(
+        return runInChildContextAsync(
                 name,
                 resultType,
-                innerCtx -> runWaitForCallback(innerCtx, name, resultType, func, config, true),
-                RunInChildContextConfig.builder()
-                        .serDes(config.stepConfig().serDes())
-                        .build(),
-                OperationSubType.WAIT_FOR_CALLBACK);
+                childCtx -> runWaitForCallback(childCtx, name, resultType, func, finalWaitForCallbackConfig),
+                childContextConfig,
+                OperationSubType.WAIT_FOR_CALLBACK,
+                explicitOperationId);
     }
 
     private <T> T runWaitForCallback(
@@ -610,15 +538,11 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             String name,
             TypeToken<T> resultType,
             BiConsumer<String, StepContext> func,
-            WaitForCallbackConfig config,
-            boolean unnamedInnerOperations) {
-        // A callback container gives the task name to the outer container and the wait-for-callback operation. The
-        // callback and submitter operations have no name of their own.
-        var callbackName = unnamedInnerOperations ? null : name + WAIT_FOR_CALLBACK_CALLBACK_SUFFIX;
-        var submitterName = unnamedInnerOperations ? null : name + WAIT_FOR_CALLBACK_SUBMITTER_SUFFIX;
-        var callback = childCtx.createCallback(callbackName, resultType, config.callbackConfig());
+            WaitForCallbackConfig config) {
+        var callback =
+                childCtx.createCallback(name + WAIT_FOR_CALLBACK_CALLBACK_SUFFIX, resultType, config.callbackConfig());
         childCtx.step(
-                submitterName,
+                name + WAIT_FOR_CALLBACK_SUBMITTER_SUFFIX,
                 Void.class,
                 stepCtx -> {
                     func.accept(callback.callbackId(), stepCtx);

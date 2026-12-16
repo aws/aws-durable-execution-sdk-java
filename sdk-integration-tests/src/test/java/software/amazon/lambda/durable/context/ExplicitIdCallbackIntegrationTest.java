@@ -12,12 +12,14 @@ import java.util.function.BiConsumer;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import software.amazon.awssdk.services.lambda.model.ErrorObject;
+import software.amazon.awssdk.services.lambda.model.OperationType;
 import software.amazon.lambda.durable.StepContext;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.config.WaitForCallbackConfig;
 import software.amazon.lambda.durable.exception.CallbackFailedException;
 import software.amazon.lambda.durable.exception.CallbackSubmitterException;
 import software.amazon.lambda.durable.exception.CallbackTimeoutException;
+import software.amazon.lambda.durable.execution.OperationIdGenerator;
 import software.amazon.lambda.durable.model.ExecutionStatus;
 import software.amazon.lambda.durable.testing.LocalDurableTestRunner;
 
@@ -30,6 +32,48 @@ class ExplicitIdCallbackIntegrationTest {
             .errorMessage("Invalid input data")
             .stackTrace(List.of("com.example.Service|validate|Service.java|42"))
             .build();
+
+    @Test
+    void explicitCallbackUsesSingleWaitForCallbackContext() {
+        var callbackId = new AtomicReference<String>();
+        var runner = LocalDurableTestRunner.create(
+                String.class,
+                (input, context) -> ((DurableContextImpl) context)
+                        .waitForCallbackAsyncWithExplicitId(
+                                LOGICAL_ID,
+                                "work",
+                                TypeToken.get(String.class),
+                                (id, stepContext) -> callbackId.set(id),
+                                WaitForCallbackConfig.builder().build())
+                        .get());
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("input").getStatus());
+        runner.completeCallback(callbackId.get(), "\"approved\"");
+        var result = runner.runUntilComplete("input");
+
+        assertEquals(ExecutionStatus.SUCCEEDED, result.getStatus());
+        var operations = result.getOperations();
+        var contexts = operations.stream()
+                .filter(operation -> operation.getType() == OperationType.CONTEXT)
+                .toList();
+        assertEquals(1, contexts.size());
+        var waitContext = contexts.get(0);
+        assertEquals(OperationIdGenerator.hashOperationId(LOGICAL_ID), waitContext.getId());
+        assertEquals("WaitForCallback", waitContext.getSubtype());
+        assertEquals("work", waitContext.getName());
+
+        var callback = operations.stream()
+                .filter(operation -> operation.getType() == OperationType.CALLBACK)
+                .findFirst()
+                .orElseThrow();
+        assertEquals("work-callback", callback.getName());
+
+        var submitter = operations.stream()
+                .filter(operation -> operation.getType() == OperationType.STEP)
+                .findFirst()
+                .orElseThrow();
+        assertEquals("work-submitter", submitter.getName());
+    }
 
     @Test
     void externalFailureMatchesNativeOnLiveRunAndReplay() {

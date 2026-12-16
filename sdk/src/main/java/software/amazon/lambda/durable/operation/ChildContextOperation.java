@@ -30,14 +30,11 @@ import software.amazon.lambda.durable.exception.ParallelBranchFailedException;
 import software.amazon.lambda.durable.exception.StepFailedException;
 import software.amazon.lambda.durable.exception.StepInterruptedException;
 import software.amazon.lambda.durable.exception.UnrecoverableDurableExecutionException;
-import software.amazon.lambda.durable.execution.OperationIdGenerator;
 import software.amazon.lambda.durable.execution.SuspendExecutionException;
 import software.amazon.lambda.durable.execution.ThreadType;
 import software.amazon.lambda.durable.logging.DurableLogger;
 import software.amazon.lambda.durable.model.DeserializedOperationResult;
 import software.amazon.lambda.durable.model.OperationIdentifier;
-import software.amazon.lambda.durable.model.OperationSubType;
-import software.amazon.lambda.durable.serde.SerDesContext;
 import software.amazon.lambda.durable.util.ExceptionHelper;
 
 /**
@@ -54,22 +51,9 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
 
     private static final int LARGE_RESULT_THRESHOLD = 256 * 1024;
 
-    /**
-     * The serialized result of a child context, with its deserialized form when already available.
-     *
-     * <p>This is an internal value passed between the explicit-ID callback container and its inner wait-for-callback
-     * context. It is not part of the public API.
-     */
-    private record SerializedChildContextResult(
-            String serialized, Object deserialized, boolean hasDeserialized, SerDesContext resultContext) {}
-
-    private final Function<DurableContext, ?> function;
+    private final Function<DurableContext, T> function;
     private final AtomicBoolean replayChildren = new AtomicBoolean(false);
     private final AtomicReference<DeserializedOperationResult<T>> cachedOperationResult = new AtomicReference<>(null);
-    private String serializedChildResult;
-    private Object deserializedChildResult;
-    private boolean childResultCaptured;
-    private SerDesContext wrappedResultContext;
 
     // child context for RunInChildContext
     public ChildContextOperation(
@@ -153,7 +137,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
                 try {
                     // Run the user function inside the plugin hook boundary (attempt is null for contexts)
                     // so a failure is reported through onUserFunctionEnd; checkpointing stays outside.
-                    Object result = runUserFunction(null, () -> function.apply(childContext));
+                    T result = runUserFunction(null, () -> function.apply(childContext));
 
                     handleChildContextSuccess(result);
                 } catch (Throwable e) {
@@ -166,77 +150,24 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         runUserHandler(userHandler, ThreadType.CONTEXT);
     }
 
-    private void handleChildContextSuccess(Object result) {
-        if (isCallbackContainer() && result instanceof ChildContextOperation<?> innerOperation) {
-            handleRawChildContextSuccess(innerOperation.serializedChildContextResult());
-            return;
-        }
+    private void handleChildContextSuccess(T result) {
+        var serializedResult = serializeAndDeserializeResult(result);
 
-        var serializedResult = serializeAndDeserializeResult(castResult(result));
-        childResultCaptured = true;
-        serializedChildResult = serializedResult.serialized();
-        deserializedChildResult = serializedResult.deserialized();
-        completeChildContext(serializedResult.deserialized(), serializedResult.serialized());
-    }
-
-    private void handleRawChildContextSuccess(SerializedChildContextResult serializedResult) {
-        childResultCaptured = true;
-        serializedChildResult = serializedResult.serialized();
-        deserializedChildResult = serializedResult.deserialized();
-        wrappedResultContext = serializedResult.resultContext();
-        completeChildContextWithSerializedResult(serializedResult);
-    }
-
-    private boolean isCallbackContainer() {
-        return getSubType() == OperationSubType.CALLBACK;
-    }
-
-    @SuppressWarnings("unchecked")
-    private T castResult(Object result) {
-        return (T) result;
-    }
-
-    private void completeChildContextWithSerializedResult(SerializedChildContextResult serializedResult) {
-        if (shouldSkipCheckpoint()) {
-            completeChildContext(deserializeRawResult(serializedResult), serializedResult.serialized());
-            return;
-        }
-
-        var serialized = serializedResult.serialized();
-        if (serialized == null || serialized.getBytes(StandardCharsets.UTF_8).length < LARGE_RESULT_THRESHOLD) {
-            checkpointSuccess(null, serialized);
-        } else {
-            checkpointSuccess(deserializeRawResult(serializedResult), serialized);
-        }
-    }
-
-    private void completeChildContext(T result, String serialized) {
-        if (shouldSkipCheckpoint()) {
+        if (replayChildren.get() || isVirtual || parentOperation != null && parentOperation.isOperationCompleted()) {
             // Skip checkpointing if
             // - parent ConcurrencyOperation has already completed, preventing race conditions where a child finishes
-            //   after the parent has already completed.
+            // after the parent has already completed.
             // - replaying a SUCCEEDED child with replayChildren=true — skip checkpointing.
             // - nestingType is FLAT
             // Mark the completableFuture completed so get() doesn't block waiting for a checkpoint response.
-            cachedOperationResult.set(DeserializedOperationResult.succeeded(result));
+            cachedOperationResult.set(DeserializedOperationResult.succeeded(serializedResult.deserialized()));
             if (isVirtual) {
                 fireOnOperationEnd(null, null, false);
             }
             markAlreadyCompleted();
         } else {
-            checkpointSuccess(result, serialized);
+            checkpointSuccess(serializedResult.deserialized(), serializedResult.serialized());
         }
-    }
-
-    private boolean shouldSkipCheckpoint() {
-        return replayChildren.get() || isVirtual || parentOperation != null && parentOperation.isOperationCompleted();
-    }
-
-    @SuppressWarnings("unchecked")
-    private T deserializeRawResult(SerializedChildContextResult serializedResult) {
-        return serializedResult.hasDeserialized()
-                ? (T) serializedResult.deserialized()
-                : deserializeResult(serializedResult.serialized(), serializedResult.resultContext());
     }
 
     private void checkpointSuccess(T result, String serialized) {
@@ -268,18 +199,10 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         }
 
         final ErrorObject errorObject;
-        var callbackWaitContext = getSubType() == OperationSubType.CALLBACK ? findWaitForCallbackContext() : null;
-        if (callbackWaitContext != null) {
-            // The callback container exposes the same failure as its inner wait-for-callback context. Store the inner
-            // error so replay sees the same error object as the native wait-for-callback operation.
-            var contextDetails = callbackWaitContext.contextDetails();
-            errorObject = contextDetails != null ? contextDetails.error() : null;
-        } else if (exception instanceof DurableOperationException opEx) {
+        if (exception instanceof DurableOperationException opEx) {
             errorObject = opEx.getErrorObject();
         } else {
-            errorObject = isCallbackContainer()
-                    ? serializeException(exception, wrappedChildSerDesContext("exception"))
-                    : serializeException(exception);
+            errorObject = serializeException(exception);
         }
 
         var op = createVirtualOperation(errorObject);
@@ -312,7 +235,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         if (op.status() == OperationStatus.SUCCEEDED) {
             var contextDetails = op.contextDetails();
             var result = (contextDetails != null) ? contextDetails.result() : null;
-            return isCallbackContainer() ? deserializeResult(result, callerResultContext()) : deserializeResult(result);
+            return deserializeResult(result);
         } else {
             var contextDetails = op.contextDetails();
             var errorObject = (contextDetails != null) ? contextDetails.error() : null;
@@ -322,59 +245,9 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         }
     }
 
-    /**
-     * Returns the stored result payload of a child context without deserializing it, together with the context the
-     * payload was serialized under.
-     *
-     * <p>The callback container uses this to checkpoint the inner wait-for-callback payload unchanged. The context must
-     * stay with the payload because an outer caller-facing deserialization has to use the same identity.
-     */
-    private SerializedChildContextResult serializedChildContextResult() {
-        var op = waitForOperationCompletion();
-        var cached = cachedOperationResult.get();
-        if (cached != null && cached.status() != OperationStatus.SUCCEEDED) {
-            cached.get();
-        }
-
-        if (op.status() == OperationStatus.SUCCEEDED) {
-            if (childResultCaptured) {
-                return new SerializedChildContextResult(
-                        serializedChildResult, deserializedChildResult, true, serDesContext("result"));
-            }
-            var contextDetails = op.contextDetails();
-            var serialized = contextDetails != null ? contextDetails.result() : null;
-            return new SerializedChildContextResult(serialized, null, false, serDesContext("result"));
-        }
-
-        var contextDetails = op.contextDetails();
-        var errorObject = contextDetails != null ? contextDetails.error() : null;
-        ExceptionHelper.sneakyThrow(translateException(op, errorObject));
-        return null;
-    }
-
-    private SerDesContext callerResultContext() {
-        return wrappedResultContext != null ? wrappedResultContext : wrappedChildSerDesContext("result");
-    }
-
-    /**
-     * Returns the context identity of the inner wait-for-callback operation. The callback container's inner operation
-     * is the first operation in its child context, so its ID is also derivable when replay pruned the child state.
-     */
-    private SerDesContext wrappedChildSerDesContext(String payloadRole) {
-        var waitContext = findWaitForCallbackContext();
-        var innerOperationId =
-                waitContext != null ? waitContext.id() : new OperationIdGenerator(getOperationId()).nextOperationId();
-        return new SerDesContext(
-                getContext().getExecutionManager().getDurableExecutionArn(),
-                "operation/" + innerOperationId + "/" + payloadRole);
-    }
-
     private Throwable translateException(Operation op, ErrorObject errorObject) {
-        // Attempt to reconstruct and throw the original exception. A callback container copied the inner
-        // wait-for-callback error object, so it must use the inner operation's exception identity.
-        Throwable original = isCallbackContainer()
-                ? deserializeException(errorObject, wrappedChildSerDesContext("exception"))
-                : deserializeException(errorObject);
+        // Attempt to reconstruct and throw the original exception
+        Throwable original = deserializeException(errorObject);
         if (original != null) {
             return original;
         }
@@ -382,13 +255,12 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
         // throw a general failed exception if a user exception is not reconstructed
         return switch (getSubType()) {
             case WAIT_FOR_CALLBACK -> handleWaitForCallbackFailure(op);
-            case CALLBACK -> handleCallbackContainerFailure(op);
             case MAP_ITERATION -> new MapIterationFailedException(op);
             case PARALLEL_BRANCH -> new ParallelBranchFailedException(op);
             case RUN_IN_CHILD_CONTEXT, WITH_RETRY -> new ChildContextFailedException(op);
 
             // the following subtypes should not be able to reach here
-            case PARALLEL, MAP, WAIT_FOR_CONDITION, STEP, WAIT, CHAINED_INVOKE ->
+            case PARALLEL, MAP, WAIT_FOR_CONDITION, STEP, WAIT, CALLBACK, CHAINED_INVOKE ->
                 new IllegalStateException("Unexpected sub-type: " + getSubType());
         };
     }
@@ -404,27 +276,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     }
 
     private Throwable handleWaitForCallbackFailure(Operation failedContext) {
-        return translateWaitForCallbackFailure(failedContext);
-    }
-
-    private Throwable handleCallbackContainerFailure(Operation failedContext) {
-        var waitContext = findWaitForCallbackContext();
-        if (waitContext == null) {
-            return new ChildContextFailedException(failedContext);
-        }
-        return translateWaitForCallbackFailure(waitContext);
-    }
-
-    private Operation findWaitForCallbackContext() {
-        return getChildOperations().stream()
-                .filter(child -> child.type() == OperationType.CONTEXT)
-                .filter(child -> OperationSubType.WAIT_FOR_CALLBACK.getValue().equals(child.subType()))
-                .findFirst()
-                .orElse(null);
-    }
-
-    private Throwable translateWaitForCallbackFailure(Operation failedContext) {
-        var childrenOps = executionManager.getChildOperations(failedContext.id());
+        var childrenOps = getChildOperations();
         var callbackOp = childrenOps.stream()
                 .filter(o -> o.type() == OperationType.CALLBACK)
                 .findFirst()

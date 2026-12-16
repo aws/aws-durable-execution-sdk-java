@@ -148,15 +148,8 @@ class DurableContextImplExplicitIdTest {
                 .build();
     }
 
-    private static Operation completedCallbackContainer(String name, String result) {
-        return Operation.builder()
-                .id(HASHED_ID)
-                .name(name)
-                .type(OperationType.CONTEXT)
-                .subType(OperationSubType.CALLBACK.getValue())
-                .status(OperationStatus.SUCCEEDED)
-                .contextDetails(ContextDetails.builder().result(result).build())
-                .build();
+    private static Operation completedWaitForCallbackContext(String name, String result) {
+        return completedContext(HASHED_ID, name, OperationSubType.WAIT_FOR_CALLBACK, result);
     }
 
     private List<Operation> firstRunOperations() {
@@ -165,23 +158,9 @@ class DurableContextImplExplicitIdTest {
         return operations;
     }
 
-    private static Operation callbackContainer(OperationStatus status, ErrorObject error) {
-        var builder = Operation.builder()
-                .id(HASHED_ID)
-                .name("work")
-                .type(OperationType.CONTEXT)
-                .subType(OperationSubType.CALLBACK.getValue())
-                .status(status);
-        if (error != null) {
-            builder.contextDetails(ContextDetails.builder().error(error).build());
-        }
-        return builder.build();
-    }
-
     private static Operation waitForCallbackContext(OperationStatus status, ErrorObject error) {
         var builder = Operation.builder()
-                .id(waitForCallbackContextId())
-                .parentId(HASHED_ID)
+                .id(HASHED_ID)
                 .name("work")
                 .type(OperationType.CONTEXT)
                 .subType(OperationSubType.WAIT_FOR_CALLBACK.getValue())
@@ -226,15 +205,15 @@ class DurableContextImplExplicitIdTest {
     }
 
     private static String waitForCallbackContextId() {
-        return TestUtils.hashOperationId(HASHED_ID + "-1");
+        return HASHED_ID;
     }
 
     private static String callbackOperationId() {
-        return TestUtils.hashOperationId(waitForCallbackContextId() + "-1");
+        return TestUtils.hashOperationId(HASHED_ID + "-1");
     }
 
     private static String submitterOperationId() {
-        return TestUtils.hashOperationId(waitForCallbackContextId() + "-2");
+        return TestUtils.hashOperationId(HASHED_ID + "-2");
     }
 
     private static ErrorObject serializedError(Throwable error) {
@@ -703,7 +682,7 @@ class DurableContextImplExplicitIdTest {
     }
 
     @Test
-    void callbackTaskHasOuterContainerAndNativeInnerShape() {
+    void callbackTaskUsesNativeWaitForCallbackShape() {
         var context = createContext(List.of());
 
         var future = context.waitForCallbackAsyncWithExplicitId(
@@ -714,36 +693,28 @@ class DurableContextImplExplicitIdTest {
                 WaitForCallbackConfig.builder().build());
         assertThrows(SuspendExecutionException.class, future::get);
 
-        var outer = stored(HASHED_ID);
-        assertNotNull(outer);
-        assertEquals(OperationType.CONTEXT, outer.type());
-        assertEquals("Callback", outer.subType());
-        assertEquals("work", outer.name());
+        var waitContext = stored(HASHED_ID);
+        assertNotNull(waitContext);
+        assertEquals(OperationType.CONTEXT, waitContext.type());
+        assertEquals(OperationSubType.WAIT_FOR_CALLBACK.getValue(), waitContext.subType());
+        assertEquals("work", waitContext.name());
 
-        var innerId = TestUtils.hashOperationId(HASHED_ID + "-1");
-        var inner = stored(innerId);
-        assertNotNull(inner);
-        assertEquals(OperationType.CONTEXT, inner.type());
-        assertEquals(OperationSubType.WAIT_FOR_CALLBACK.getValue(), inner.subType());
-        assertEquals("work", inner.name());
-        assertEquals(HASHED_ID, sentParentId(inner.id()));
-
-        var callback = stored(TestUtils.hashOperationId(innerId + "-1"));
+        var callback = stored(TestUtils.hashOperationId(HASHED_ID + "-1"));
         assertNotNull(callback);
         assertEquals(OperationType.CALLBACK, callback.type());
-        assertNull(callback.name());
-        assertEquals(innerId, sentParentId(callback.id()));
+        assertEquals("work-callback", callback.name());
+        assertEquals(HASHED_ID, sentParentId(callback.id()));
 
-        var submitter = stored(TestUtils.hashOperationId(innerId + "-2"));
+        var submitter = stored(TestUtils.hashOperationId(HASHED_ID + "-2"));
         assertNotNull(submitter);
         assertEquals(OperationType.STEP, submitter.type());
-        assertNull(submitter.name());
-        assertEquals(innerId, sentParentId(submitter.id()));
+        assertEquals("work-submitter", submitter.name());
+        assertEquals(HASHED_ID, sentParentId(submitter.id()));
     }
 
     @Test
-    void callbackTaskReplaysFromCompletedOuterContainer() {
-        var context = createContext(List.of(completedOuterCallback()));
+    void callbackTaskReplaysFromCompletedWaitForCallbackContext() {
+        var context = createContext(List.of(completedCallbackContext()));
         var runs = new AtomicInteger();
 
         var result = context.waitForCallbackAsyncWithExplicitId(
@@ -758,12 +729,12 @@ class DurableContextImplExplicitIdTest {
         assertEquals(0, runs.get());
     }
 
-    private static Operation completedOuterCallback() {
+    private static Operation completedCallbackContext() {
         return Operation.builder()
                 .id(HASHED_ID)
                 .name("work")
                 .type(OperationType.CONTEXT)
-                .subType("Callback")
+                .subType(OperationSubType.WAIT_FOR_CALLBACK.getValue())
                 .status(OperationStatus.SUCCEEDED)
                 .contextDetails(ContextDetails.builder().result("\"approved\"").build())
                 .build();
@@ -821,11 +792,7 @@ class DurableContextImplExplicitIdTest {
     }
 
     private static List<Operation> replayCallbackState(ErrorObject error, Operation callback, Operation submitter) {
-        return List.of(
-                callbackContainer(OperationStatus.FAILED, error),
-                waitForCallbackContext(OperationStatus.FAILED, error),
-                callback,
-                submitter);
+        return List.of(waitForCallbackContext(OperationStatus.FAILED, error), callback, submitter);
     }
 
     // ---- acceptance 4 (replay checks): name, type and sub-type still validated ----
@@ -854,7 +821,7 @@ class DurableContextImplExplicitIdTest {
     }
 
     @Test
-    void replayChecksSubTypeForCallbackContainer() {
+    void replayChecksSubTypeForCallback() {
         // A plain child context was checkpointed under the ID; a callback task must not accept it.
         var context = createContext(
                 List.of(completedContext(HASHED_ID, "work", OperationSubType.RUN_IN_CHILD_CONTEXT, "\"cached\"")));
@@ -966,7 +933,7 @@ class DurableContextImplExplicitIdTest {
                                 .get()),
                 new Case(
                         "callback",
-                        completedCallbackContainer("other-name", "\"cached\""),
+                        completedWaitForCallbackContext("other-name", "\"cached\""),
                         DurableContextImplExplicitIdTest::callExplicitCallback));
 
         for (var testCase : cases) {
