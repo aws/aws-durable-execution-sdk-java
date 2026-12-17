@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
+import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.CallbackFailedException;
 import software.amazon.lambda.durable.exception.CallbackSubmitterException;
@@ -52,6 +53,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     private static final int LARGE_RESULT_THRESHOLD = 256 * 1024;
 
     private final Function<DurableContext, T> function;
+    private DurableContextImpl executedChildContext;
     private final AtomicBoolean replayChildren = new AtomicBoolean(false);
     private final AtomicReference<DeserializedOperationResult<T>> cachedOperationResult = new AtomicReference<>(null);
 
@@ -132,6 +134,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             // we notify the parent BEFORE closing the child context. This ensures the parent
             // can trigger the next queued branch while the current child context is still valid.
             var childContext = getContext().createChildContext(contextId, getName(), isVirtual);
+            executedChildContext = childContext;
             DurableContextImpl.setCurrentContext(childContext);
             try (var ignored = DurableLogger.attachContext()) {
                 try {
@@ -227,6 +230,13 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     @Override
     public T get() {
         var op = waitForOperationCompletion();
+        // Only a newly executed result advances its consumer. Reconstructing an older result is replay.
+        if (executedChildContext != null
+                && !replayChildren.get()
+                && !executedChildContext.isReplaying()
+                && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
+            consumer.setExecutionMode();
+        }
         if (cachedOperationResult.get() != null) {
             // we have a result, just return it directly
             return cachedOperationResult.get().get();
