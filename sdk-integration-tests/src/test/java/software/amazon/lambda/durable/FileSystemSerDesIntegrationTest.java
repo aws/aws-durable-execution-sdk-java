@@ -3,6 +3,7 @@
 package software.amazon.lambda.durable;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static software.amazon.lambda.durable.model.ExecutionStatus.FAILED;
 import static software.amazon.lambda.durable.model.ExecutionStatus.PENDING;
 import static software.amazon.lambda.durable.model.ExecutionStatus.SUCCEEDED;
 
@@ -12,6 +13,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import software.amazon.lambda.durable.config.CallbackConfig;
@@ -25,6 +27,7 @@ import software.amazon.lambda.durable.model.WaitForConditionResult;
 import software.amazon.lambda.durable.retry.RetryDecision;
 import software.amazon.lambda.durable.retry.RetryStrategies;
 import software.amazon.lambda.durable.serde.FileSystemSerDes;
+import software.amazon.lambda.durable.serde.FileSystemStorageMode;
 import software.amazon.lambda.durable.serde.JacksonSerDes;
 import software.amazon.lambda.durable.serde.SerDes;
 import software.amazon.lambda.durable.serde.SerDesContext;
@@ -134,7 +137,7 @@ class FileSystemSerDesIntegrationTest {
     }
 
     @Test
-    void pollingRetainsAllCheckpointedStatesAcrossSuspension() {
+    void pollingOverwritesTheSameFileAcrossSuspension() {
         var serDes = new TrackingSerDes(directory);
         var calls = new AtomicInteger();
         var runner = LocalDurableTestRunner.create(
@@ -158,12 +161,11 @@ class FileSystemSerDesIntegrationTest {
         assertEquals(3, result.getResult(Integer.class));
         assertEquals(3, calls.get());
         assertEquals(4, serDes.writes.size());
-        for (int state = 0; state <= 3; state++) {
-            var stored = serDes.writes.get(state);
-            assertEquals(state, serDes.deserialize(stored.payload(), TypeToken.get(Integer.class), stored.context()));
+        for (var stored : serDes.writes) {
+            assertEquals(3, serDes.deserialize(stored.payload(), TypeToken.get(Integer.class), stored.context()));
         }
         assertEquals(1, serDes.writes.stream().map(Stored::context).distinct().count());
-        assertEquals(4, serDes.writes.stream().map(Stored::payload).distinct().count());
+        assertEquals(1, serDes.writes.stream().map(Stored::payload).distinct().count());
     }
 
     @Test
@@ -219,13 +221,75 @@ class FileSystemSerDesIntegrationTest {
                         .get());
         assertEquals(PENDING, runner.run("input").getStatus());
         var producer = new SerDesContext("external-producer", "approval");
-        runner.completeCallback(runner.getCallbackId("callback"), serDes.serialize("approved", producer));
+        runner.completeCallback(
+                runner.getCallbackId("callback"), inline(directory).serialize("approved", producer));
         var result = runner.runUntilComplete("input");
         assertEquals("approved", result.getResult(String.class));
         assertEquals(
                 "operation/" + result.getOperation("callback").getId() + "/result",
                 serDes.reads.get(0).entityId());
         assertNotEquals(producer, serDes.reads.get(0));
+    }
+
+    @Test
+    void callbackDoesNotReadAFileWrittenUnderAnotherIdentity() {
+        var serDes = new TrackingSerDes(directory);
+        var runner = LocalDurableTestRunner.create(
+                String.class,
+                (input, ctx) -> ctx.createCallback(
+                                "callback",
+                                String.class,
+                                CallbackConfig.builder().serDes(serDes).build())
+                        .get());
+        assertEquals(PENDING, runner.run("input").getStatus());
+        var forged = serDes.serialize("approved", new SerDesContext("external-producer", "approval"));
+        runner.completeCallback(runner.getCallbackId("callback"), forged);
+        var result = runner.runUntilComplete("input");
+        assertEquals(FAILED, result.getStatus());
+        assertTrue(result.getError().orElseThrow().errorMessage().contains("Cannot read filesystem payload"));
+    }
+
+    @Test
+    void callbackReadsAFileWrittenUnderTheConsumersOwnContext() {
+        var serDes = new TrackingSerDes(directory);
+        var arn = new AtomicReference<String>();
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            arn.set(ctx.getExecutionArn());
+            return ctx.createCallback(
+                            "callback",
+                            String.class,
+                            CallbackConfig.builder().serDes(serDes).build())
+                    .get();
+        });
+        assertEquals(PENDING, runner.run("input").getStatus());
+        var own = new SerDesContext(
+                arn.get(), "operation/" + runner.getOperation("callback").getId() + "/result");
+        runner.completeCallback(runner.getCallbackId("callback"), serDes.serialize("approved", own));
+        var result = runner.runUntilComplete("input");
+        assertEquals(SUCCEEDED, result.getStatus());
+        assertEquals("approved", result.getResult(String.class));
+    }
+
+    @Test
+    void invokeReadsAFileWrittenUnderTheConsumersOwnContext() {
+        var serDes = new TrackingSerDes(directory);
+        var arn = new AtomicReference<String>();
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            arn.set(ctx.getExecutionArn());
+            return ctx.invoke(
+                    "invoke",
+                    "target",
+                    input,
+                    String.class,
+                    InvokeConfig.builder().serDes(serDes).build());
+        });
+        assertEquals(PENDING, runner.run("input").getStatus());
+        var own = new SerDesContext(
+                arn.get(), "operation/" + runner.getOperation("invoke").getId() + "/result");
+        runner.completeChainedInvoke("invoke", serDes.serialize("output", own));
+        var result = runner.runUntilComplete("input");
+        assertEquals(SUCCEEDED, result.getStatus());
+        assertEquals("output", result.getResult(String.class));
     }
 
     @Test
@@ -247,7 +311,8 @@ class FileSystemSerDesIntegrationTest {
         assertTrue(payload.context().entityId().endsWith("/invoke-payload"));
         assertEquals("input", serDes.deserialize(payload.payload(), TypeToken.get(String.class), payload.context()));
         serDes.reads.clear();
-        runner.completeChainedInvoke("invoke", serDes.serialize("output", new SerDesContext("callee", "output")));
+        runner.completeChainedInvoke(
+                "invoke", inline(directory).serialize("output", new SerDesContext("callee", "output")));
         assertEquals("output", runner.runUntilComplete("input").getResult(String.class));
         assertTrue(serDes.reads.get(0).entityId().endsWith("/result"));
         assertEquals(
@@ -260,6 +325,12 @@ class FileSystemSerDesIntegrationTest {
         var context = new SerDesContext("execution", "entity");
         assertEquals(
                 "value", legacy.deserialize(legacy.serialize("value", context), TypeToken.get(String.class), context));
+    }
+
+    private static FileSystemSerDes inline(Path directory) {
+        return FileSystemSerDes.builder(directory)
+                .storageMode(FileSystemStorageMode.OVERFLOW)
+                .build();
     }
 
     private record Stored(SerDesContext context, String payload) {}

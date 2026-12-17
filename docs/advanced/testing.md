@@ -111,8 +111,8 @@ identity it was created with, including after replay or when a cloud runner is
 reused for another execution.
 
 Local filesystem tests can use a JUnit `@TempDir`. Cloud tests that decode file
-references need access to the same filesystem at the absolute path stored by the
-function; the runner does not download payload files from Lambda. Collecting
+references use a `FileSystemSerDes` with the function's `basePath` and `pathEncoding`
+and need that mount; the runner does not download payload files from Lambda. Collecting
 results and inspecting raw pointers remains possible without that mount. An
 explicit filesystem read fails with `SerDesException` if its file is unavailable.
 
