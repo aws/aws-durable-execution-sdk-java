@@ -1,0 +1,234 @@
+// Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
+// SPDX-License-Identifier: Apache-2.0
+package software.amazon.lambda.durable.context;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+
+import java.lang.reflect.Modifier;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.services.lambda.model.CheckpointUpdatedExecutionState;
+import software.amazon.awssdk.services.lambda.model.ContextDetails;
+import software.amazon.awssdk.services.lambda.model.ErrorObject;
+import software.amazon.awssdk.services.lambda.model.Operation;
+import software.amazon.awssdk.services.lambda.model.OperationStatus;
+import software.amazon.awssdk.services.lambda.model.OperationType;
+import software.amazon.lambda.durable.DurableConfig;
+import software.amazon.lambda.durable.DurableContext;
+import software.amazon.lambda.durable.TestUtils;
+import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.exception.ChildContextFailedException;
+import software.amazon.lambda.durable.exception.DagCycleException;
+import software.amazon.lambda.durable.exception.DagDuplicateTaskException;
+import software.amazon.lambda.durable.exception.DagForeignDependencyException;
+import software.amazon.lambda.durable.exception.DagInvalidTaskNameException;
+import software.amazon.lambda.durable.exception.DagRegistrationClosedException;
+import software.amazon.lambda.durable.exception.DurableOperationException;
+import software.amazon.lambda.durable.execution.ExecutionManager;
+import software.amazon.lambda.durable.execution.OperationIdGenerator;
+import software.amazon.lambda.durable.execution.ThreadContext;
+import software.amazon.lambda.durable.execution.ThreadType;
+import software.amazon.lambda.durable.model.DurableExecutionInput;
+
+/** Tests DAG registration, its errors, late registration, and context misuse. */
+class DagRegistrationTest {
+    private static final String EXECUTION_OP_ID = "20dae574-53da-37a1-bfd5-b0e2e6ec715d";
+    private static final String EXECUTION_ARN = "arn:aws:lambda:us-east-1:123456789012:function:test/durable-execution/"
+            + "349beff4-a89d-4bc8-a56f-af7a8af67a5f/" + EXECUTION_OP_ID;
+    private static final Operation EXECUTION_OP = Operation.builder()
+            .id(EXECUTION_OP_ID)
+            .type(OperationType.EXECUTION)
+            .status(OperationStatus.STARTED)
+            .build();
+
+    private DurableContextImpl createContext(List<Operation> initialOperations) {
+        var operations = new ArrayList<Operation>(List.of(EXECUTION_OP));
+        operations.addAll(initialOperations);
+        var state =
+                CheckpointUpdatedExecutionState.builder().operations(operations).build();
+        var manager = new ExecutionManager(
+                new DurableExecutionInput(EXECUTION_ARN, "test-token", state),
+                DurableConfig.builder()
+                        .withDurableExecutionClient(TestUtils.createMockClient())
+                        .build(),
+                null);
+        var context = DurableContextImpl.createRootContext(
+                manager, DurableConfig.builder().build(), null);
+        manager.registerActiveThread(null);
+        manager.setCurrentThreadContext(new ThreadContext(null, ThreadType.CONTEXT));
+        return context;
+    }
+
+    private static DagContext newDag() {
+        return new DagContext("dag-id", "dag");
+    }
+
+    // ---- registration errors, live ----
+
+    @Test
+    void invalidNamesAreRejected() {
+        var d = newDag();
+        for (var name : new String[] {null, "", "has space", "dash-name", "x".repeat(101), "a_DAG_NODE_T_b"}) {
+            assertThrows(
+                    DagInvalidTaskNameException.class, () -> d.step(name, String.class, (deps, ctx) -> "v"), "" + name);
+        }
+        assertNotNull(d.step("x".repeat(100), String.class, (deps, ctx) -> "v"));
+        assertNotNull(d.step("Ok_name1", String.class, (deps, ctx) -> "v"));
+    }
+
+    @Test
+    void duplicateNameIsRejected() {
+        var d = newDag();
+        d.step("a", String.class, (deps, ctx) -> "v");
+        assertThrows(DagDuplicateTaskException.class, () -> d.step("a", String.class, (deps, ctx) -> "w"));
+    }
+
+    @Test
+    void handleOfAnotherDagIsForeign() {
+        var other = newDag().step("a", String.class, (deps, ctx) -> "v");
+        var b = newDag().step("b", String.class, (deps, ctx) -> "v");
+        assertThrows(DagForeignDependencyException.class, () -> b.reads(other));
+        assertThrows(DagForeignDependencyException.class, () -> b.after(other));
+    }
+
+    @Test
+    void cyclesAreRejectedIncludingLateEdges() {
+        var d = newDag();
+        var a = d.step("a", String.class, (deps, ctx) -> "v");
+        var b = d.step("b", String.class, (deps, ctx) -> "v").reads(a);
+        d.validateAcyclic();
+        a.after(b);
+        assertThrows(DagCycleException.class, d::validateAcyclic);
+    }
+
+    @Test
+    void selfDependencyIsACycle() {
+        var d = newDag();
+        var a = d.step("a", String.class, (deps, ctx) -> "v");
+        a.reads(a);
+        assertThrows(DagCycleException.class, d::validateAcyclic);
+    }
+
+    @Test
+    void taskIdDependsOnDagAndNameOnly() {
+        var first = new DagContext("dag-id", "dag");
+        var second = new DagContext("dag-id", "dag");
+        var a1 = first.step("a", String.class, (deps, ctx) -> "v");
+        first.step("b", String.class, (deps, ctx) -> "v");
+        second.step("b", String.class, (deps, ctx) -> "v");
+        var a2 = second.step("a", String.class, (deps, ctx) -> "v");
+        assertEquals("dag-id-DAG_NODE_T_a", a1.taskId());
+        assertEquals(a1.taskId(), a2.taskId());
+        assertFalse(new DagContext("other", "dag")
+                .step("a", String.class, (deps, ctx) -> "v")
+                .taskId()
+                .equals(a1.taskId()));
+    }
+
+    @Test
+    void depsTypesFlowIntoTheCallback() {
+        var d = newDag();
+        var fetch = d.step("fetch", Integer.class, (deps, ctx) -> 10);
+        var generic = d.step("generic", new TypeToken<List<String>>() {}, (deps, ctx) -> List.of("x"));
+        var doubled = d.step("doubled", Integer.class, (deps, ctx) -> {
+                    Optional<Integer> value = deps.get(fetch);
+                    Optional<List<String>> list = deps.get(generic);
+                    return value.orElseThrow() * 2 + list.orElseThrow().size();
+                })
+                .reads(fetch, generic);
+        assertNotNull(doubled);
+        assertEquals(Optional.of(10), new Deps(java.util.Map.of(fetch, 10)).get(fetch));
+        assertEquals(Optional.empty(), new Deps(java.util.Map.of()).get(fetch));
+    }
+
+    // ---- the dag entry point: errors fail the DAG and rebuild from the checkpoint ----
+
+    private static Stream<Class<? extends DurableOperationException>> dagErrors() {
+        return Stream.of(
+                DagInvalidTaskNameException.class,
+                DagDuplicateTaskException.class,
+                DagForeignDependencyException.class,
+                DagCycleException.class,
+                DagRegistrationClosedException.class);
+    }
+
+    @ParameterizedTest
+    @MethodSource("dagErrors")
+    void registrationErrorRebuildsFromTheCheckpoint(Class<? extends DurableOperationException> error) {
+        var failed = Operation.builder()
+                .id(OperationIdGenerator.hashOperationId("1"))
+                .name("my-dag")
+                .type(OperationType.CONTEXT)
+                .subType("Dag")
+                .status(OperationStatus.FAILED)
+                .contextDetails(ContextDetails.builder()
+                        .error(ErrorObject.builder()
+                                .errorType(error.getName())
+                                .errorMessage("checkpointed message")
+                                .build())
+                        .build())
+                .build();
+        var context = createContext(List.of(failed));
+        var ran = new ArrayList<String>();
+
+        var thrown = assertThrows(error, () -> context.dag("my-dag", d -> ran.add("registered")));
+
+        assertEquals("checkpointed message", thrown.getMessage());
+        assertEquals(List.of(), ran, "a failed DAG replays without running register");
+    }
+
+    @Test
+    void unknownCheckpointedErrorFallsBackToChildContextFailure() {
+        var failed = Operation.builder()
+                .id(OperationIdGenerator.hashOperationId("1"))
+                .name("my-dag")
+                .type(OperationType.CONTEXT)
+                .subType("Dag")
+                .status(OperationStatus.FAILED)
+                .contextDetails(ContextDetails.builder()
+                        .error(ErrorObject.builder()
+                                .errorType("no.such.Error")
+                                .errorMessage("m")
+                                .build())
+                        .build())
+                .build();
+        var context = createContext(List.of(failed));
+        assertThrows(ChildContextFailedException.class, () -> context.dag("my-dag", d -> {}));
+    }
+
+    @Test
+    void handleMethodsAfterRegistrationReturnsThrow() {
+        var d = newDag();
+        var a = d.step("a", String.class, (deps, ctx) -> "v");
+        d.close();
+        assertThrows(DagRegistrationClosedException.class, () -> a.after());
+        assertThrows(DagRegistrationClosedException.class, () -> a.reads());
+        assertThrows(DagRegistrationClosedException.class, () -> a.triggerRule(TriggerRule.ALL_SUCCESS));
+        assertThrows(DagRegistrationClosedException.class, () -> a.runIf(deps -> true));
+    }
+
+    // ---- exports ----
+
+    @Test
+    void taskPathIsNotPublicAndDagIsNotOnTheUserContext() {
+        for (var method : DagContext.class.getDeclaredMethods()) {
+            if (method.getName().equals("task")) {
+                assertFalse(Modifier.isPublic(method.getModifiers()));
+            }
+        }
+        assertFalse(Modifier.isPublic(TaskStarter.class.getModifiers()));
+        for (var method : DurableContext.class.getMethods()) {
+            assertFalse(method.getName().equals("dag"));
+        }
+        assertInstanceOf(DurableContext.class, createContext(List.of()));
+    }
+}

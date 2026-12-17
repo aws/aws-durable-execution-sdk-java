@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import software.amazon.lambda.durable.DurableCallbackFuture;
 import software.amazon.lambda.durable.DurableConfig;
@@ -17,6 +18,7 @@ import software.amazon.lambda.durable.DurableFuture;
 import software.amazon.lambda.durable.ParallelDurableFuture;
 import software.amazon.lambda.durable.StepContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CallbackConfig;
 import software.amazon.lambda.durable.config.InvokeConfig;
 import software.amazon.lambda.durable.config.MapConfig;
@@ -26,6 +28,7 @@ import software.amazon.lambda.durable.config.StepConfig;
 import software.amazon.lambda.durable.config.WaitForCallbackConfig;
 import software.amazon.lambda.durable.config.WaitForConditionConfig;
 import software.amazon.lambda.durable.config.WithRetryConfig;
+import software.amazon.lambda.durable.exception.IllegalDurableOperationException;
 import software.amazon.lambda.durable.exception.UnrecoverableDurableExecutionException;
 import software.amazon.lambda.durable.execution.ExecutionManager;
 import software.amazon.lambda.durable.execution.OperationIdGenerator;
@@ -61,6 +64,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     private final DurableContextImpl parentContext;
     private final boolean isVirtual;
     private boolean isReplaying;
+    private volatile boolean dagRunning;
 
     /** Shared initialization — sets all fields. */
     private DurableContextImpl(
@@ -678,7 +682,55 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * matches the Python SDK's stepPrefix convention and prevents ID collisions in checkpoint batches.
      */
     private String nextOperationId() {
+        checkNoDagRunning();
         return operationIdGenerator.nextOperationId();
+    }
+
+    /**
+     * Fails the execution when an operation is started on this context while a DAG that this context started is
+     * running. A closure can reach this outer context from the DAG body. The DAG body must use its own context.
+     */
+    private void checkNoDagRunning() {
+        if (dagRunning) {
+            getExecutionManager()
+                    .terminateExecution(new IllegalDurableOperationException(
+                            "Context usage error: a durable operation was called on a parent or sibling context while"
+                                    + " a DAG is running. Use the DAG context."));
+        }
+    }
+
+    /**
+     * Runs a DAG as a child context with sub-type {@code Dag}. The DAG body registers its tasks, and the registration
+     * is validated. No task runs yet, so the call then fails. Not part of {@link DurableContext}: the DAG API is
+     * experimental and unexported.
+     *
+     * @param name the DAG name
+     * @param register the registration callback
+     */
+    @Experimental
+    public void dag(String name, Consumer<DagContext> register) {
+        Objects.requireNonNull(register, "register cannot be null");
+        runInChildContextAsync(
+                        name,
+                        TypeToken.get(Void.class),
+                        child -> registerDag(name, child.getContextId(), register),
+                        RunInChildContextConfig.builder().build(),
+                        OperationSubType.DAG,
+                        null)
+                .get();
+    }
+
+    private Void registerDag(String name, String dagId, Consumer<DagContext> register) {
+        var dagContext = new DagContext(dagId, name);
+        dagRunning = true;
+        try {
+            register.accept(dagContext);
+        } finally {
+            dagContext.close();
+            dagRunning = false;
+        }
+        dagContext.validateAcyclic();
+        throw new UnsupportedOperationException("DAG execution is not implemented");
     }
 
     /**
@@ -691,6 +743,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      */
     private String operationIdFor(String explicitOperationId) {
         if (explicitOperationId != null) {
+            checkNoDagRunning();
             return OperationIdGenerator.hashOperationId(explicitOperationId);
         }
         return nextOperationId();
