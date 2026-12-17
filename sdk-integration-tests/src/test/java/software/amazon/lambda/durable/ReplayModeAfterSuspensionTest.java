@@ -160,6 +160,50 @@ class ReplayModeAfterSuspensionTest {
     }
 
     @Test
+    void parallelCompletedDuringInvocation_parentLogsReachTheLogger() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            var parallel = ctx.parallel("par");
+            try (parallel) {
+                parallel.branch("a", String.class, branch -> {
+                    branch.wait("pause", Duration.ofSeconds(1));
+                    return "A";
+                });
+            }
+            parallel.get();
+            ctx.getLogger(delegate).info("after parallel");
+            return "done";
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        assertEquals(List.of(), messages);
+        runner.advanceTime();
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("after parallel"), messages);
+    }
+
+    @Test
+    void mapCompletedDuringInvocation_parentLogsReachTheLogger() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            ctx.map("items", List.of("a"), String.class, (item, index, itemCtx) -> {
+                itemCtx.wait("pause", Duration.ofSeconds(1));
+                return item;
+            });
+            ctx.getLogger(delegate).info("after map");
+            return "done";
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        assertEquals(List.of(), messages);
+        runner.advanceTime();
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("after map"), messages);
+    }
+
+    @Test
     void childAwaitingParentCallback_resumesChildAndParentLogging() {
         var messages = new ArrayList<String>();
         var delegate = recordingLogger(messages);

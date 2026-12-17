@@ -271,7 +271,7 @@ public abstract class BaseDurableOperation {
             // Child contexts decide for themselves (see ChildContextOperation#get): they leave replay only if the child
             // did.
             if (resultIsNew
-                    && getType() != OperationType.CONTEXT
+                    && !(this instanceof ChildContextOperation)
                     && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
                 consumer.setExecutionMode();
             }
