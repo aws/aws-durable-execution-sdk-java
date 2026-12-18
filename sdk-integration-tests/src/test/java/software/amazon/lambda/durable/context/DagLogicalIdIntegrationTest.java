@@ -44,7 +44,8 @@ class DagLogicalIdIntegrationTest {
                 ((DurableContextImpl) context)
                         .dag("my-dag", d -> handle.set(d.step("a", String.class, (deps, ctx) -> "v")));
             } catch (UnsupportedOperationException expected) {
-                // T2: a valid DAG fails as not implemented after registration.
+                // A valid DAG fails as not implemented after registration.
+                // The scheduler is not implemented yet.
             }
             return "done";
         });
