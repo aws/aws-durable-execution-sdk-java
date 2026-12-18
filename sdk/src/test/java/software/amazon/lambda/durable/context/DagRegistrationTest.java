@@ -7,12 +7,16 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -245,10 +249,18 @@ class DagRegistrationTest {
 
     @Test
     void taskPathIsNotPublicAndDagIsNotOnTheUserContext() {
-        for (var method : DagContext.class.getDeclaredMethods()) {
-            if (method.getName().equals("task")) {
-                assertFalse(Modifier.isPublic(method.getModifiers()));
-            }
+        var publicMethodNames = Stream.of(DagContext.class.getDeclaredMethods())
+                .filter(method -> Modifier.isPublic(method.getModifiers()))
+                .map(Method::getName)
+                .collect(Collectors.toSet());
+        assertEquals(Set.of("step"), publicMethodNames);
+
+        for (var name : List.of("task", "close", "checkOpenAndOwned", "validateAcyclic")) {
+            var method = Stream.of(DagContext.class.getDeclaredMethods())
+                    .filter(candidate -> candidate.getName().equals(name))
+                    .findFirst();
+            assertTrue(method.isPresent(), name);
+            assertFalse(Modifier.isPublic(method.get().getModifiers()), name);
         }
         assertFalse(Modifier.isPublic(TaskStarter.class.getModifiers()));
         for (var method : DurableContext.class.getMethods()) {
