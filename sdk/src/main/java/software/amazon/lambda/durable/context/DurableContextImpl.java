@@ -28,7 +28,6 @@ import software.amazon.lambda.durable.config.StepConfig;
 import software.amazon.lambda.durable.config.WaitForCallbackConfig;
 import software.amazon.lambda.durable.config.WaitForConditionConfig;
 import software.amazon.lambda.durable.config.WithRetryConfig;
-import software.amazon.lambda.durable.exception.IllegalDurableOperationException;
 import software.amazon.lambda.durable.exception.UnrecoverableDurableExecutionException;
 import software.amazon.lambda.durable.execution.ExecutionManager;
 import software.amazon.lambda.durable.execution.OperationIdGenerator;
@@ -64,7 +63,6 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     private final DurableContextImpl parentContext;
     private final boolean isVirtual;
     private boolean isReplaying;
-    private volatile boolean dagRunning;
 
     /** Shared initialization — sets all fields. */
     private DurableContextImpl(
@@ -682,21 +680,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * matches the Python SDK's stepPrefix convention and prevents ID collisions in checkpoint batches.
      */
     private String nextOperationId() {
-        checkNoDagRunning();
         return operationIdGenerator.nextOperationId();
-    }
-
-    /**
-     * Fails the execution when an operation is started on this context while a DAG that this context started is
-     * running. A closure can reach this outer context from the DAG body. The DAG body must use its own context.
-     */
-    private void checkNoDagRunning() {
-        if (dagRunning) {
-            getExecutionManager()
-                    .terminateExecution(new IllegalDurableOperationException(
-                            "Context usage error: a durable operation was called on a parent or sibling context while"
-                                    + " a DAG is running. Use the DAG context."));
-        }
     }
 
     /**
@@ -722,12 +706,10 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
 
     private Void registerDag(String name, String dagId, Consumer<DagContext> register) {
         var dagContext = new DagContext(dagId, name);
-        dagRunning = true;
         try {
             register.accept(dagContext);
         } finally {
             dagContext.close();
-            dagRunning = false;
         }
         dagContext.validateAcyclic();
         throw new UnsupportedOperationException("DAG execution is not implemented");
@@ -743,7 +725,6 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      */
     private String operationIdFor(String explicitOperationId) {
         if (explicitOperationId != null) {
-            checkNoDagRunning();
             return OperationIdGenerator.hashOperationId(explicitOperationId);
         }
         return nextOperationId();
