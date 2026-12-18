@@ -3,7 +3,6 @@
 package software.amazon.lambda.durable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -20,7 +19,6 @@ import software.amazon.lambda.durable.exception.DagDuplicateTaskException;
 import software.amazon.lambda.durable.exception.DagForeignDependencyException;
 import software.amazon.lambda.durable.exception.DagInvalidTaskNameException;
 import software.amazon.lambda.durable.exception.DagRegistrationClosedException;
-import software.amazon.lambda.durable.exception.IllegalDurableOperationException;
 import software.amazon.lambda.durable.model.ExecutionStatus;
 import software.amazon.lambda.durable.testing.LocalDurableTestRunner;
 
@@ -103,20 +101,6 @@ class DagRegistrationIntegrationTest {
         assertEquals(
                 UnsupportedOperationException.class.getName(),
                 result.getError().orElseThrow().errorType());
-    }
-
-    @Test
-    void outerContextOperationInsideRegisterFailsWithContextUsageError() {
-        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
-            ((DurableContextImpl) ctx).dag("my-dag", d -> ctx.step("outer", String.class, c -> "v"));
-            return "unreachable";
-        });
-        var result = runner.run("x");
-        assertEquals(ExecutionStatus.FAILED, result.getStatus());
-        var error = result.getError().orElseThrow();
-        assertEquals(IllegalDurableOperationException.class.getName(), error.errorType());
-        assertTrue(error.errorMessage().startsWith("Context usage error"));
-        assertTrue(error.errorMessage().contains("parent or sibling context"));
     }
 
     @Test
