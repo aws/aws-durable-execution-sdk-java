@@ -35,6 +35,18 @@ public class OperationIdGenerator {
     }
 
     /**
+     * Returns the next logical operation ID before hashing. Increments an internal counter and concatenates it with the
+     * context ID prefix ({@code contextId + "-" + counter}). For root contexts the prefix is empty; for child contexts
+     * it is the parent's hashed context ID.
+     *
+     * @return the un-hashed logical operation ID
+     */
+    public String nextLogicalOperationId() {
+        var counter = String.valueOf(operationCounter.incrementAndGet());
+        return operationIdPrefix + counter;
+    }
+
+    /**
      * Returns the next globally unique operation ID. Increments an internal counter, concatenates it with the context
      * ID prefix ({@code contextId + "-" + counter}), and SHA-256 hashes the result. For root contexts the prefix is the
      * EXECUTION operation ID; for child contexts it is the parent's hashed context ID. This produces IDs like
@@ -42,7 +54,6 @@ public class OperationIdGenerator {
      * {@code hash("<parentHash>-2")} inside a child context.
      */
     public String nextOperationId() {
-        var counter = String.valueOf(operationCounter.incrementAndGet());
-        return hashOperationId(operationIdPrefix + counter);
+        return hashOperationId(nextLogicalOperationId());
     }
 }

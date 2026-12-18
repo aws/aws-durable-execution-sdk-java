@@ -55,6 +55,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     private final Function<DurableContext, T> function;
     private final AtomicBoolean replayChildren = new AtomicBoolean(false);
     private final AtomicReference<DeserializedOperationResult<T>> cachedOperationResult = new AtomicReference<>(null);
+    private final String logicalContextId;
 
     // child context for RunInChildContext
     public ChildContextOperation(
@@ -63,7 +64,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             TypeToken<T> resultTypeToken,
             RunInChildContextConfig config,
             DurableContextImpl durableContext) {
-        this(operationIdentifier, function, resultTypeToken, config, durableContext, null);
+        this(operationIdentifier, function, resultTypeToken, config, durableContext, null, null);
     }
 
     // child context for a ConcurrencyOperation branch
@@ -74,6 +75,18 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             RunInChildContextConfig config,
             DurableContextImpl durableContext,
             ConcurrencyOperation<?> parentOperation) {
+        this(operationIdentifier, function, resultTypeToken, config, durableContext, parentOperation, null);
+    }
+
+    // child context with the logical, pre-hash ID of its context operation
+    public ChildContextOperation(
+            OperationIdentifier operationIdentifier,
+            Function<DurableContext, T> function,
+            TypeToken<T> resultTypeToken,
+            RunInChildContextConfig config,
+            DurableContextImpl durableContext,
+            ConcurrencyOperation<?> parentOperation,
+            String logicalContextId) {
         super(
                 operationIdentifier,
                 resultTypeToken,
@@ -82,6 +95,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
                 parentOperation,
                 config.isVirtual());
         this.function = function;
+        this.logicalContextId = logicalContextId;
     }
 
     /** Starts the operation. */
@@ -132,7 +146,9 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             // When this child is part of a ConcurrencyOperation (parentOperation != null),
             // we notify the parent BEFORE closing the child context. This ensures the parent
             // can trigger the next queued branch while the current child context is still valid.
-            var childContext = getContext().createChildContext(contextId, getName(), isVirtual);
+            var childContext = logicalContextId != null
+                    ? getContext().createChildContext(contextId, logicalContextId, getName(), isVirtual)
+                    : getContext().createChildContext(contextId, getName(), isVirtual);
             DurableContextImpl.setCurrentContext(childContext);
             try (var ignored = DurableLogger.attachContext()) {
                 try {

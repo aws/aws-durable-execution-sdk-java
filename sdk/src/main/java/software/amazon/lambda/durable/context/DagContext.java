@@ -35,15 +35,19 @@ public final class DagContext {
     private static final Pattern TASK_NAME = Pattern.compile("^[a-zA-Z0-9_]{1,100}$");
     private static final String TASK_ID_MARKER = "DAG_NODE_T_";
 
-    private final String dagId;
+    private final String logicalDagId;
     private final Operation dagOperation;
     private final Map<String, TaskHandle<?>> tasks = new LinkedHashMap<>();
     private volatile boolean closed;
 
-    DagContext(String dagId, String dagName) {
-        this.dagId = dagId;
+    DagContext(String logicalDagId, String dagName) {
+        this(logicalDagId, logicalDagId, dagName);
+    }
+
+    DagContext(String logicalDagId, String dagOperationId, String dagName) {
+        this.logicalDagId = logicalDagId;
         this.dagOperation = Operation.builder()
-                .id(dagId)
+                .id(dagOperationId)
                 .name(dagName)
                 .type(OperationType.CONTEXT)
                 .subType(OperationSubType.DAG.getValue())
@@ -94,7 +98,7 @@ public final class DagContext {
         if (tasks.containsKey(name)) {
             throw new DagDuplicateTaskException(dagOperation, "Duplicate DAG task name: " + name);
         }
-        var handle = new TaskHandle<>(this, name, dagId + "-" + TASK_ID_MARKER + name, starter);
+        var handle = new TaskHandle<>(this, name, logicalDagId + "-" + TASK_ID_MARKER + name, starter);
         tasks.put(name, handle);
         return handle;
     }

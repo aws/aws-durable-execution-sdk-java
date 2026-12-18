@@ -141,6 +141,19 @@ class DagRegistrationTest {
     }
 
     @Test
+    void taskIdsUseLogicalDagIdWhileErrorsUseOperationId() {
+        var d = new DagContext("1", "hashed-dag-id", "dag");
+        var a = d.step("a", String.class, (deps, ctx) -> "v");
+
+        assertEquals("1-DAG_NODE_T_a", a.taskId());
+        assertEquals(OperationIdGenerator.hashOperationId("1-DAG_NODE_T_a"), a.operationId());
+
+        var duplicate =
+                assertThrows(DagDuplicateTaskException.class, () -> d.step("a", String.class, (deps, ctx) -> "w"));
+        assertEquals("hashed-dag-id", duplicate.getOperationId());
+    }
+
+    @Test
     void depsTypesFlowIntoTheCallback() {
         var d = newDag();
         var fetch = d.step("fetch", Integer.class, (deps, ctx) -> 10);
