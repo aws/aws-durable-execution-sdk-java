@@ -28,6 +28,7 @@ public abstract class DagException extends DurableOperationException {
      * @param errorObject the checkpointed error
      * @return the original DAG error type, or {@link ChildContextFailedException} when the type is not a DAG error
      */
+    @Experimental
     public static DurableOperationException reconstruct(Operation operation, ErrorObject errorObject) {
         var type = errorObject != null ? errorObject.errorType() : null;
         var message = errorObject != null ? errorObject.errorMessage() : null;

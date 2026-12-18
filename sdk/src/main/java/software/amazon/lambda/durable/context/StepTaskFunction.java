@@ -13,5 +13,6 @@ import software.amazon.lambda.durable.annotations.Experimental;
 @Experimental
 @FunctionalInterface
 public interface StepTaskFunction<T> {
+    @Experimental
     T apply(Deps deps, StepContext context);
 }

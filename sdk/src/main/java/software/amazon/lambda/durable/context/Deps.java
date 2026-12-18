@@ -23,6 +23,7 @@ public final class Deps {
      * @return the result, or empty when the dependency did not succeed
      */
     @SuppressWarnings("unchecked")
+    @Experimental
     public <T> Optional<T> get(TaskHandle<T> handle) {
         return Optional.ofNullable((T) results.get(handle));
     }

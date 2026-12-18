@@ -24,6 +24,9 @@ import software.amazon.lambda.durable.model.OperationSubType;
 /**
  * The context that a DAG registration callback receives. It registers the tasks of one DAG.
  *
+ * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
+ * receives. An operation on an outer context is a developer error. The SDK does not check it.
+ *
  * <p>Registration closes when the callback returns. A task method called later throws
  * {@link DagRegistrationClosedException}.
  */
@@ -57,21 +60,25 @@ public final class DagContext {
      * @param <T> the result type
      * @return the handle of the task
      */
+    @Experimental
     public <T> TaskHandle<T> step(String name, Class<T> resultType, StepTaskFunction<T> fn) {
         return step(name, TypeToken.get(resultType), fn, StepConfig.builder().build());
     }
 
     /** Registers a step task with a step configuration. */
+    @Experimental
     public <T> TaskHandle<T> step(String name, Class<T> resultType, StepTaskFunction<T> fn, StepConfig config) {
         return step(name, TypeToken.get(resultType), fn, config);
     }
 
     /** Registers a step task with a generic result type. */
+    @Experimental
     public <T> TaskHandle<T> step(String name, TypeToken<T> resultType, StepTaskFunction<T> fn) {
         return step(name, resultType, fn, StepConfig.builder().build());
     }
 
     /** Registers a step task with a generic result type and a step configuration. */
+    @Experimental
     public <T> TaskHandle<T> step(String name, TypeToken<T> resultType, StepTaskFunction<T> fn, StepConfig config) {
         Objects.requireNonNull(fn, "fn cannot be null");
         return task(
