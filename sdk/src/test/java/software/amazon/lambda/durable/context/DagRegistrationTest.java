@@ -229,6 +229,23 @@ class DagRegistrationTest {
     }
 
     @Test
+    void failedDagWithoutErrorObjectFallsBackToChildContextFailure() {
+        var failed = Operation.builder()
+                .id(OperationIdGenerator.hashOperationId("1"))
+                .name("my-dag")
+                .type(OperationType.CONTEXT)
+                .subType("Dag")
+                .status(OperationStatus.FAILED)
+                .contextDetails(ContextDetails.builder().build())
+                .build();
+        var context = createContext(List.of(failed));
+
+        var thrown = assertThrows(ChildContextFailedException.class, () -> context.dag("my-dag", d -> {}));
+
+        assertEquals("Child context failed without an error", thrown.getMessage());
+    }
+
+    @Test
     void unknownCheckpointedErrorFallsBackToChildContextFailure() {
         var failed = Operation.builder()
                 .id(OperationIdGenerator.hashOperationId("1"))

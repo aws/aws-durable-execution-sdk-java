@@ -146,9 +146,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             // When this child is part of a ConcurrencyOperation (parentOperation != null),
             // we notify the parent BEFORE closing the child context. This ensures the parent
             // can trigger the next queued branch while the current child context is still valid.
-            var childContext = logicalContextId != null
-                    ? getContext().createChildContext(contextId, logicalContextId, getName(), isVirtual)
-                    : getContext().createChildContext(contextId, getName(), isVirtual);
+            var childContext = getContext().createChildContext(contextId, logicalContextId, getName(), isVirtual);
             DurableContextImpl.setCurrentContext(childContext);
             try (var ignored = DurableLogger.attachContext()) {
                 try {
