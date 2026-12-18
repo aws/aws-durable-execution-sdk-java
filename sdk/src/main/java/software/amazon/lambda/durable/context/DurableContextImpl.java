@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import software.amazon.lambda.durable.DurableCallbackFuture;
 import software.amazon.lambda.durable.DurableConfig;
@@ -17,7 +18,9 @@ import software.amazon.lambda.durable.DurableFuture;
 import software.amazon.lambda.durable.ParallelDurableFuture;
 import software.amazon.lambda.durable.StepContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CallbackConfig;
+import software.amazon.lambda.durable.config.DagConfig;
 import software.amazon.lambda.durable.config.InvokeConfig;
 import software.amazon.lambda.durable.config.MapConfig;
 import software.amazon.lambda.durable.config.ParallelConfig;
@@ -60,6 +63,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     private final OperationIdGenerator operationIdGenerator;
     private final DurableContextImpl parentContext;
     private final boolean isVirtual;
+    private final String logicalContextId;
     private boolean isReplaying;
 
     /** Shared initialization — sets all fields. */
@@ -71,10 +75,37 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             String contextName,
             boolean isVirtual,
             DurableContextImpl parentContext) {
+        this(
+                executionManager,
+                durableConfig,
+                lambdaContext,
+                contextId,
+                contextName,
+                isVirtual,
+                parentContext,
+                contextId);
+    }
+
+    /**
+     * Shared initialization — sets all fields.
+     *
+     * @param contextId the hashed operation ID of the context operation, or null for the root context
+     * @param logicalContextId the un-hashed logical ID of the context operation, or null for the root context
+     */
+    private DurableContextImpl(
+            ExecutionManager executionManager,
+            DurableConfig durableConfig,
+            Context lambdaContext,
+            String contextId,
+            String contextName,
+            boolean isVirtual,
+            DurableContextImpl parentContext,
+            String logicalContextId) {
         super(executionManager, durableConfig, lambdaContext, contextId, contextName, ThreadType.CONTEXT);
         operationIdGenerator = new OperationIdGenerator(contextId);
         this.parentContext = parentContext;
         this.isVirtual = isVirtual;
+        this.logicalContextId = logicalContextId;
         this.isReplaying = executionManager.hasOperationsForContext(contextId);
     }
 
@@ -102,6 +133,20 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * @return a new DurableContext for the child context
      */
     public DurableContextImpl createChildContext(String childContextId, String childContextName, boolean isVirtual) {
+        return createChildContext(childContextId, null, childContextName, isVirtual);
+    }
+
+    /**
+     * Creates a child context with its logical, pre-hash operation ID.
+     *
+     * @param childContextId the child context's ID (the CONTEXT operation's operation ID)
+     * @param logicalContextId the un-hashed logical ID of the child context operation
+     * @param childContextName the name of the child context
+     * @param isVirtual whether the context is virtual
+     * @return a new DurableContext for the child context
+     */
+    public DurableContextImpl createChildContext(
+            String childContextId, String logicalContextId, String childContextName, boolean isVirtual) {
         return new DurableContextImpl(
                 getExecutionManager(),
                 getDurableConfig(),
@@ -109,7 +154,17 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
                 childContextId,
                 childContextName,
                 isVirtual,
-                this);
+                this,
+                logicalContextId);
+    }
+
+    /**
+     * Returns the un-hashed logical ID of the operation that owns this context. Null for the root context.
+     *
+     * @return the logical context ID
+     */
+    public String getLogicalContextId() {
+        return logicalContextId;
     }
 
     /**
@@ -361,10 +416,18 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             config = config.toBuilder().serDes(getDurableConfig().getSerDes()).build();
         }
 
-        var operationId = operationIdFor(explicitOperationId);
+        var logicalOperationId =
+                explicitOperationId != null ? explicitOperationId : operationIdGenerator.nextLogicalOperationId();
+        var operationId = OperationIdGenerator.hashOperationId(logicalOperationId);
 
         var operation = new ChildContextOperation<>(
-                OperationIdentifier.of(operationId, name, subType), func, resultType, config, this);
+                OperationIdentifier.of(operationId, name, subType),
+                func,
+                resultType,
+                config,
+                this,
+                null,
+                logicalOperationId);
 
         operation.execute();
         return operation;
@@ -679,6 +742,63 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      */
     private String nextOperationId() {
         return operationIdGenerator.nextOperationId();
+    }
+
+    /**
+     * Runs a DAG as a child context with sub-type {@code Dag}. The DAG body registers its tasks, and the registration
+     * is validated. No task runs yet, so the call then fails. Not part of {@link DurableContext}: the DAG API is
+     * experimental and unexported.
+     *
+     * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
+     * receives. An operation on an outer context is a developer error. The SDK does not check it.
+     *
+     * @param name the DAG name
+     * @param register the registration callback
+     */
+    @Experimental
+    public void dag(String name, Consumer<DagContext> register) {
+        dag(name, register, DagConfig.builder().build());
+    }
+
+    /**
+     * Runs a DAG as a child context with sub-type {@code Dag}. The DAG body registers its tasks, and the registration
+     * is validated. No task runs yet, so the call then fails. Not part of {@link DurableContext}: the DAG API is
+     * experimental and unexported.
+     *
+     * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
+     * receives. An operation on an outer context is a developer error. The SDK does not check it.
+     *
+     * @param name the DAG name
+     * @param register the registration callback
+     * @param config the DAG configuration
+     */
+    @Experimental
+    public void dag(String name, Consumer<DagContext> register, DagConfig config) {
+        Objects.requireNonNull(register, "register cannot be null");
+        Objects.requireNonNull(config, "config cannot be null");
+        runInChildContextAsync(
+                        name,
+                        TypeToken.get(Void.class),
+                        child -> registerDag(
+                                name,
+                                ((DurableContextImpl) child).getLogicalContextId(),
+                                child.getContextId(),
+                                register),
+                        RunInChildContextConfig.builder().build(),
+                        OperationSubType.DAG,
+                        null)
+                .get();
+    }
+
+    private Void registerDag(String name, String logicalDagId, String dagOperationId, Consumer<DagContext> register) {
+        var dagContext = new DagContext(logicalDagId, dagOperationId, name);
+        try {
+            register.accept(dagContext);
+        } finally {
+            dagContext.close();
+        }
+        dagContext.validateAcyclic();
+        throw new UnsupportedOperationException("DAG execution is not implemented");
     }
 
     /**
