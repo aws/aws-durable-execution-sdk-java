@@ -7,7 +7,9 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Predicate;
+import software.amazon.lambda.durable.DurableFuture;
 import software.amazon.lambda.durable.annotations.Experimental;
+import software.amazon.lambda.durable.execution.OperationIdGenerator;
 
 /**
  * A task of a DAG. The chainable methods add dependencies and settings while the DAG registers its tasks.
@@ -70,6 +72,16 @@ public class TaskHandle<T> {
 
     String taskId() {
         return taskId;
+    }
+
+    /** Returns the operation ID the task runs under. */
+    String operationId() {
+        return OperationIdGenerator.hashOperationId(taskId);
+    }
+
+    /** Starts the native operation of this task under its logical task ID. Internal. */
+    DurableFuture<T> start(DurableContextImpl context, Deps deps) {
+        return starter.start(context, taskId, deps);
     }
 
     DagContext owner() {
