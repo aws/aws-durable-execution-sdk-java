@@ -3,6 +3,7 @@
 package software.amazon.lambda.durable.model;
 
 import software.amazon.awssdk.services.lambda.model.OperationType;
+import software.amazon.lambda.durable.annotations.Experimental;
 
 /**
  * Fine-grained classification of durable operations that pairs each subtype with its parent {@link OperationType}.
@@ -23,6 +24,8 @@ public enum OperationSubType {
     WAIT_FOR_CALLBACK(OperationType.CONTEXT, "WaitForCallback"),
     WAIT_FOR_CONDITION(OperationType.STEP, "WaitForCondition"),
     WITH_RETRY(OperationType.CONTEXT, "WithRetry"),
+    /** Runs a DAG. */
+    @Experimental
     DAG(OperationType.CONTEXT, "Dag");
 
     private final OperationType operationType;

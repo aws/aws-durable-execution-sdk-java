@@ -15,7 +15,7 @@ import software.amazon.lambda.durable.annotations.Experimental;
  * @param <T> the task result type
  */
 @Experimental
-public final class TaskHandle<T> {
+public class TaskHandle<T> {
     private final DagContext owner;
     private final String name;
     private final String taskId;
@@ -33,6 +33,7 @@ public final class TaskHandle<T> {
     }
 
     /** Adds ordering dependencies. They take part in the trigger rule but add no value to {@link Deps}. */
+    @Experimental
     public TaskHandle<T> after(TaskHandle<?>... deps) {
         owner.checkOpenAndOwned(deps);
         orderingDeps.addAll(List.of(deps));
@@ -40,6 +41,7 @@ public final class TaskHandle<T> {
     }
 
     /** Adds data dependencies. Read their results with {@link Deps#get(TaskHandle)}. */
+    @Experimental
     public TaskHandle<T> reads(TaskHandle<?>... deps) {
         owner.checkOpenAndOwned(deps);
         dataDeps.addAll(List.of(deps));
@@ -47,6 +49,7 @@ public final class TaskHandle<T> {
     }
 
     /** Replaces the trigger rule of this task. */
+    @Experimental
     public TaskHandle<T> triggerRule(TriggerRule rule) {
         owner.checkOpenAndOwned();
         this.triggerRule = Objects.requireNonNull(rule, "rule cannot be null");
@@ -54,6 +57,7 @@ public final class TaskHandle<T> {
     }
 
     /** Sets the predicate that decides whether the task runs once its trigger rule permits it. */
+    @Experimental
     public TaskHandle<T> runIf(Predicate<Deps> predicate) {
         owner.checkOpenAndOwned();
         this.runIf = Objects.requireNonNull(predicate, "predicate cannot be null");

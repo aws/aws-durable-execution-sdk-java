@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
@@ -26,6 +27,7 @@ import software.amazon.lambda.durable.DurableConfig;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TestUtils;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.config.DagConfig;
 import software.amazon.lambda.durable.exception.ChildContextFailedException;
 import software.amazon.lambda.durable.exception.DagCycleException;
 import software.amazon.lambda.durable.exception.DagDuplicateTaskException;
@@ -146,8 +148,8 @@ class DagRegistrationTest {
                 })
                 .reads(fetch, generic);
         assertNotNull(doubled);
-        assertEquals(Optional.of(10), new Deps(java.util.Map.of(fetch, 10)).get(fetch));
-        assertEquals(Optional.empty(), new Deps(java.util.Map.of()).get(fetch));
+        assertEquals(Optional.of(10), new Deps(Map.of(fetch, 10)).get(fetch));
+        assertEquals(Optional.empty(), new Deps(Map.of()).get(fetch));
     }
 
     // ---- the dag entry point: errors fail the DAG and rebuild from the checkpoint ----
@@ -184,6 +186,29 @@ class DagRegistrationTest {
 
         assertEquals("checkpointed message", thrown.getMessage());
         assertEquals(List.of(), ran, "a failed DAG replays without running register");
+    }
+
+    @Test
+    void dagConfigOverloadRebuildsTheSameError() {
+        var failed = Operation.builder()
+                .id(OperationIdGenerator.hashOperationId("1"))
+                .name("my-dag")
+                .type(OperationType.CONTEXT)
+                .subType("Dag")
+                .status(OperationStatus.FAILED)
+                .contextDetails(ContextDetails.builder()
+                        .error(ErrorObject.builder()
+                                .errorType(DagInvalidTaskNameException.class.getName())
+                                .errorMessage("checkpointed message")
+                                .build())
+                        .build())
+                .build();
+        var context = createContext(List.of(failed));
+        var config = DagConfig.builder().maxConcurrency(2).build();
+
+        var thrown = assertThrows(DagInvalidTaskNameException.class, () -> context.dag("my-dag", d -> {}, config));
+
+        assertEquals("checkpointed message", thrown.getMessage());
     }
 
     @Test

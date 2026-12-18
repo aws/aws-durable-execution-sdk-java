@@ -20,6 +20,7 @@ import software.amazon.lambda.durable.StepContext;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CallbackConfig;
+import software.amazon.lambda.durable.config.DagConfig;
 import software.amazon.lambda.durable.config.InvokeConfig;
 import software.amazon.lambda.durable.config.MapConfig;
 import software.amazon.lambda.durable.config.ParallelConfig;
@@ -688,12 +689,33 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * is validated. No task runs yet, so the call then fails. Not part of {@link DurableContext}: the DAG API is
      * experimental and unexported.
      *
+     * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
+     * receives. An operation on an outer context is a developer error. The SDK does not check it.
+     *
      * @param name the DAG name
      * @param register the registration callback
      */
     @Experimental
     public void dag(String name, Consumer<DagContext> register) {
+        dag(name, register, DagConfig.builder().build());
+    }
+
+    /**
+     * Runs a DAG as a child context with sub-type {@code Dag}. The DAG body registers its tasks, and the registration
+     * is validated. No task runs yet, so the call then fails. Not part of {@link DurableContext}: the DAG API is
+     * experimental and unexported.
+     *
+     * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
+     * receives. An operation on an outer context is a developer error. The SDK does not check it.
+     *
+     * @param name the DAG name
+     * @param register the registration callback
+     * @param config the DAG configuration
+     */
+    @Experimental
+    public void dag(String name, Consumer<DagContext> register, DagConfig config) {
         Objects.requireNonNull(register, "register cannot be null");
+        Objects.requireNonNull(config, "config cannot be null");
         runInChildContextAsync(
                         name,
                         TypeToken.get(Void.class),
