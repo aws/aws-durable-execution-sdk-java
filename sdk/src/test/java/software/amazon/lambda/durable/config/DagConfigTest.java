@@ -5,6 +5,7 @@ package software.amazon.lambda.durable.config;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import org.junit.jupiter.api.Test;
 import software.amazon.lambda.durable.context.TriggerRule;
@@ -55,9 +56,9 @@ class DagConfigTest {
     }
 
     @Test
-    void builderStoresMaxConcurrencyBelowOne() {
-        assertEquals(0, DagConfig.builder().maxConcurrency(0).build().maxConcurrency());
-        assertEquals(-1, DagConfig.builder().maxConcurrency(-1).build().maxConcurrency());
+    void builderRejectsMaxConcurrencyBelowOne() {
+        assertThrows(IllegalArgumentException.class, () -> DagConfig.builder().maxConcurrency(0));
+        assertThrows(IllegalArgumentException.class, () -> DagConfig.builder().maxConcurrency(-1));
     }
 
     @Test
