@@ -5,6 +5,7 @@ package software.amazon.lambda.durable.config;
 import software.amazon.lambda.durable.retry.RetryStrategies;
 import software.amazon.lambda.durable.retry.RetryStrategy;
 import software.amazon.lambda.durable.serde.SerDes;
+import software.amazon.lambda.durable.util.ParameterValidator;
 
 /**
  * Configuration options for step operations in durable executions.
@@ -16,11 +17,13 @@ public class StepConfig {
     private final RetryStrategy retryStrategy;
     private final StepSemantics semanticsPerRetry;
     private final SerDes serDes;
+    private final String subType;
 
     private StepConfig(Builder builder) {
         this.retryStrategy = builder.retryStrategy;
         this.semanticsPerRetry = builder.semanticsPerRetry;
         this.serDes = builder.serDes;
+        this.subType = builder.subType;
     }
 
     /** Returns the retry strategy for this step, or the default strategy if not specified. */
@@ -61,8 +64,13 @@ public class StepConfig {
         return serDes;
     }
 
+    /** Returns the custom subtype recorded for this step, or null if not specified (uses {@code Step}). */
+    public String subType() {
+        return subType;
+    }
+
     public Builder toBuilder() {
-        return new Builder(retryStrategy, semanticsPerRetry, serDes);
+        return new Builder(retryStrategy, semanticsPerRetry, serDes).subType(subType);
     }
 
     /**
@@ -79,6 +87,7 @@ public class StepConfig {
         private RetryStrategy retryStrategy;
         private StepSemantics semanticsPerRetry;
         private SerDes serDes;
+        private String subType;
 
         public Builder(RetryStrategy retryStrategy, StepSemantics semanticsPerRetry, SerDes serDes) {
             this.retryStrategy = retryStrategy;
@@ -120,6 +129,22 @@ public class StepConfig {
          */
         public Builder serDes(SerDes serDes) {
             this.serDes = serDes;
+            return this;
+        }
+
+        /**
+         * Sets the subtype recorded for the step in execution history and passed to plugins.
+         *
+         * <p>Replay compares the subtype with the checkpoint, so changing it is a breaking change for executions that
+         * are already in progress.
+         *
+         * @param subType 1 to 32 characters from {@code [a-zA-Z0-9-_]}, or null or empty to use {@code Step}
+         * @return this builder for method chaining
+         * @throws IllegalArgumentException if the subtype is not supported
+         */
+        public Builder subType(String subType) {
+            ParameterValidator.validateSubType(subType);
+            this.subType = subType;
             return this;
         }
 

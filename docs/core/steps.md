@@ -194,6 +194,21 @@ protected DurableConfig createConfiguration() {
 
 With `NO_RETRY` as the default, retries are opt-in: set `retryStrategy()` on each step that should retry. `withRetry` is not a step and keeps its own `WithRetryConfig` strategy.
 
+### Operation Subtypes
+
+Every operation records a subtype, which appears in execution history and is passed to plugins. A step records `Step` by default. Set `subType` to label a step that is part of a larger operation:
+
+```java
+ctx.step("reserve", String.class, stepCtx -> reserveStock(order),
+	StepConfig.builder()
+		.subType("ReserveStock")
+		.build());
+```
+
+`CallbackConfig` and `RunInChildContextConfig` have the same option, with the defaults `Callback` and `RunInChildContext`. A subtype is 1 to 32 characters from `[a-zA-Z0-9-_]`. A null or empty value selects the default.
+
+Replay compares the subtype with the checkpoint. Changing it, or adding one to an existing operation, makes executions that have already started that operation fail with `NonDeterministicExecutionException`.
+
 ### Generic Types
 
 When a step returns a parameterized type like `List<User>`, use `TypeToken` to preserve the type information:

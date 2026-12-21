@@ -15,6 +15,9 @@ import java.util.TreeSet;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
+import org.junit.jupiter.params.provider.ValueSource;
 import software.amazon.lambda.durable.util.ParameterValidator;
 
 class ParameterValidatorTest {
@@ -368,5 +371,22 @@ class ParameterValidatorTest {
         map.put("key", "value");
 
         assertThrows(IllegalArgumentException.class, () -> ParameterValidator.validateOrderedCollection(map.keySet()));
+    }
+
+    @ParameterizedTest
+    @NullAndEmptySource
+    @ValueSource(strings = {"a", "Reserve-Stock_2", "abcdefghijklmnopqrstuvwxyz012345"})
+    void validateSubType_withSupportedValue_shouldPass(String subType) {
+        assertDoesNotThrow(() -> ParameterValidator.validateSubType(subType));
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {" ", "has space", "dot.ted", "caf\u00e9", "Order\n", "abcdefghijklmnopqrstuvwxyz0123456"})
+    void validateSubType_withUnsupportedValue_shouldThrow(String subType) {
+        var exception = assertThrows(IllegalArgumentException.class, () -> ParameterValidator.validateSubType(subType));
+
+        assertEquals(
+                "Operation subType must be 1 to 32 characters from [a-zA-Z0-9-_], got: " + subType,
+                exception.getMessage());
     }
 }

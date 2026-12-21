@@ -176,7 +176,11 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
 
         // Create and start step operation with TypeToken
         var operation = new StepOperation<>(
-                OperationIdentifier.of(operationId, name, OperationSubType.STEP), func, resultType, config, this);
+                new OperationIdentifier(operationId, name, OperationSubType.STEP, config.subType()),
+                func,
+                resultType,
+                config,
+                this);
 
         operation.execute(); // Start the step (returns immediately)
 
@@ -290,7 +294,10 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         var operationId = nextOperationId();
 
         var operation = new CallbackOperation<>(
-                OperationIdentifier.of(operationId, name, OperationSubType.CALLBACK), resultType, config, this);
+                new OperationIdentifier(operationId, name, OperationSubType.CALLBACK, config.subType()),
+                resultType,
+                config,
+                this);
         operation.execute();
 
         return operation;
@@ -364,7 +371,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         var operationId = operationIdFor(explicitOperationId);
 
         var operation = new ChildContextOperation<>(
-                OperationIdentifier.of(operationId, name, subType), func, resultType, config, this);
+                new OperationIdentifier(operationId, name, subType, config.subType()), func, resultType, config, this);
 
         operation.execute();
         return operation;

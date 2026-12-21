@@ -588,7 +588,7 @@ public abstract class BaseDurableOperation {
         return builder.id(getOperationId())
                 .name(getName())
                 .type(getType())
-                .subType(getSubType().getValue())
+                .subType(operationIdentifier.subTypeValue())
                 .parentId(durableContext.getParentId())
                 .build();
     }
@@ -611,10 +611,10 @@ public abstract class BaseDurableOperation {
                     getOperationId(), checkpointed.name(), getName())));
         }
 
-        if (!Objects.equals(checkpointed.subType(), getSubType().getValue())) {
+        if (!Objects.equals(checkpointed.subType(), operationIdentifier.subTypeValue())) {
             throw terminateExecution(new NonDeterministicExecutionException(String.format(
                     "Operation subType mismatch for \"%s\". Expected \"%s\", got \"%s\"",
-                    getOperationId(), checkpointed.subType(), getSubType())));
+                    getOperationId(), checkpointed.subType(), operationIdentifier.subTypeValue())));
         }
     }
 
