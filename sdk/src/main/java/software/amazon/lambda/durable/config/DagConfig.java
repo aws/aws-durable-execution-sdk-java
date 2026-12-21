@@ -86,9 +86,6 @@ public class DagConfig {
          */
         @Experimental
         public Builder maxConcurrency(Integer maxConcurrency) {
-            if (maxConcurrency != null && maxConcurrency < 1) {
-                throw new IllegalArgumentException("maxConcurrency must be at least 1, got: " + maxConcurrency);
-            }
             this.maxConcurrency = maxConcurrency;
             return this;
         }

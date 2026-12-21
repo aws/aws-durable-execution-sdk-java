@@ -163,7 +163,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      *
      * @return the logical context ID
      */
-    public String getLogicalContextId() {
+    String getLogicalContextId() {
         return logicalContextId;
     }
 
@@ -756,7 +756,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * @param register the registration callback
      */
     @Experimental
-    public void dag(String name, Consumer<DagContext> register) {
+    void dag(String name, Consumer<DagContext> register) {
         dag(name, register, DagConfig.builder().build());
     }
 
@@ -773,7 +773,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * @param config the DAG configuration
      */
     @Experimental
-    public void dag(String name, Consumer<DagContext> register, DagConfig config) {
+    void dag(String name, Consumer<DagContext> register, DagConfig config) {
         Objects.requireNonNull(register, "register cannot be null");
         Objects.requireNonNull(config, "config cannot be null");
         runInChildContextAsync(
@@ -797,6 +797,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         } finally {
             dagContext.close();
         }
+        dagContext.throwIfRegistrationFailed();
         dagContext.validateAcyclic();
         throw new UnsupportedOperationException("DAG execution is not implemented");
     }

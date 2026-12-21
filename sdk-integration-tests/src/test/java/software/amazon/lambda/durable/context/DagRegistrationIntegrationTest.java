@@ -1,6 +1,6 @@
 // Copyright Amazon.com, Inc. or its affiliates. All Rights Reserved.
 // SPDX-License-Identifier: Apache-2.0
-package software.amazon.lambda.durable;
+package software.amazon.lambda.durable.context;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -11,9 +11,6 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
-import software.amazon.lambda.durable.context.DagContext;
-import software.amazon.lambda.durable.context.DurableContextImpl;
-import software.amazon.lambda.durable.context.TaskHandle;
 import software.amazon.lambda.durable.exception.DagCycleException;
 import software.amazon.lambda.durable.exception.DagDuplicateTaskException;
 import software.amazon.lambda.durable.exception.DagForeignDependencyException;
@@ -82,6 +79,32 @@ class DagRegistrationIntegrationTest {
         var replay = runner.run("x");
         assertEquals(ExecutionStatus.FAILED, replay.getStatus());
         assertEquals(error.getName(), replay.getError().orElseThrow().errorType());
+        assertEquals(1, registrations.get(), "a failed DAG replays without running register");
+    }
+
+    @Test
+    void caughtRegistrationErrorFailsTheDagLiveAndOnReplay() {
+        var registrations = new AtomicInteger();
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            ((DurableContextImpl) ctx).dag("caught", d -> {
+                registrations.incrementAndGet();
+                d.step("a", String.class, (deps, c) -> "v");
+                try {
+                    d.step("a", String.class, (deps, c) -> "w");
+                } catch (DagDuplicateTaskException expected) {
+                    // The DAG must still fail after the callback returns.
+                }
+            });
+            return "unreachable";
+        });
+
+        for (var run = 0; run < 2; run++) {
+            var result = runner.run("x");
+            assertEquals(ExecutionStatus.FAILED, result.getStatus());
+            assertEquals(
+                    DagDuplicateTaskException.class.getName(),
+                    result.getError().orElseThrow().errorType());
+        }
         assertEquals(1, registrations.get(), "a failed DAG replays without running register");
     }
 

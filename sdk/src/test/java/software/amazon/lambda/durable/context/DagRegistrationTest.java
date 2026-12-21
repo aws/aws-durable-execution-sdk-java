@@ -6,12 +6,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -19,6 +21,7 @@ import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 import software.amazon.awssdk.services.lambda.model.CheckpointUpdatedExecutionState;
@@ -99,11 +102,25 @@ class DagRegistrationTest {
     }
 
     @Test
+    void firstRegistrationErrorIsKept() {
+        var d = newDag();
+        d.step("a", String.class, (deps, ctx) -> "v");
+        var first = assertThrows(
+                DagInvalidTaskNameException.class, () -> d.step("bad name", String.class, (deps, ctx) -> "v"));
+        assertThrows(DagDuplicateTaskException.class, () -> d.step("a", String.class, (deps, ctx) -> "w"));
+
+        var thrown = assertThrows(DagInvalidTaskNameException.class, d::throwIfRegistrationFailed);
+
+        assertSame(first, thrown);
+    }
+
+    @Test
     void handleOfAnotherDagIsForeign() {
         var other = newDag().step("a", String.class, (deps, ctx) -> "v");
         var b = newDag().step("b", String.class, (deps, ctx) -> "v");
-        assertThrows(DagForeignDependencyException.class, () -> b.reads(other));
+        var first = assertThrows(DagForeignDependencyException.class, () -> b.reads(other));
         assertThrows(DagForeignDependencyException.class, () -> b.after(other));
+        assertSame(first, assertThrows(DagForeignDependencyException.class, b.owner()::throwIfRegistrationFailed));
     }
 
     @Test
@@ -114,6 +131,22 @@ class DagRegistrationTest {
         d.validateAcyclic();
         a.after(b);
         assertThrows(DagCycleException.class, d::validateAcyclic);
+    }
+
+    @Test
+    @Timeout(10)
+    void cycleValidationSkipsCompletedTasks() {
+        // Each diamond doubles the paths to the next task. The completed-task return
+        // visits each task once. Removing it makes this validation exceed the timeout.
+        var d = newDag();
+        var previous = d.step("a0", String.class, (deps, ctx) -> "v");
+        for (var i = 0; i < 30; i++) {
+            var left = d.step("b" + i, String.class, (deps, ctx) -> "v").reads(previous);
+            var right = d.step("c" + i, String.class, (deps, ctx) -> "v").reads(previous);
+            previous = d.step("a" + (i + 1), String.class, (deps, ctx) -> "v").reads(left, right);
+        }
+
+        d.validateAcyclic();
     }
 
     @Test
@@ -167,6 +200,16 @@ class DagRegistrationTest {
         assertNotNull(doubled);
         assertEquals(Optional.of(10), new Deps(Map.of(fetch, 10)).get(fetch));
         assertEquals(Optional.empty(), new Deps(Map.of()).get(fetch));
+    }
+
+    @Test
+    void depsAcceptsNullResult() {
+        var d = newDag();
+        var task = d.step("void", Void.class, (deps, ctx) -> null);
+        var results = new HashMap<TaskHandle<?>, Object>();
+        results.put(task, null);
+
+        assertEquals(Optional.empty(), new Deps(results).get(task));
     }
 
     // ---- the dag entry point: errors fail the DAG and rebuild from the checkpoint ----
@@ -269,23 +312,24 @@ class DagRegistrationTest {
         var d = newDag();
         var a = d.step("a", String.class, (deps, ctx) -> "v");
         d.close();
-        assertThrows(DagRegistrationClosedException.class, () -> a.after());
+        var first = assertThrows(DagRegistrationClosedException.class, () -> a.after());
         assertThrows(DagRegistrationClosedException.class, () -> a.reads());
         assertThrows(DagRegistrationClosedException.class, () -> a.triggerRule(TriggerRule.ALL_SUCCESS));
         assertThrows(DagRegistrationClosedException.class, () -> a.runIf(deps -> true));
+        assertSame(first, assertThrows(DagRegistrationClosedException.class, d::throwIfRegistrationFailed));
     }
 
     // ---- exports ----
 
     @Test
-    void taskPathIsNotPublicAndDagIsNotOnTheUserContext() {
+    void internalEntryPointsAreNotPublic() {
         var publicMethodNames = Stream.of(DagContext.class.getDeclaredMethods())
                 .filter(method -> Modifier.isPublic(method.getModifiers()))
                 .map(Method::getName)
                 .collect(Collectors.toSet());
         assertEquals(Set.of("step"), publicMethodNames);
 
-        for (var name : List.of("task", "close", "checkOpenAndOwned", "validateAcyclic")) {
+        for (var name : List.of("task", "close", "checkOpenAndOwned", "throwIfRegistrationFailed", "validateAcyclic")) {
             var method = Stream.of(DagContext.class.getDeclaredMethods())
                     .filter(candidate -> candidate.getName().equals(name))
                     .findFirst();
@@ -293,6 +337,16 @@ class DagRegistrationTest {
             assertFalse(Modifier.isPublic(method.get().getModifiers()), name);
         }
         assertFalse(Modifier.isPublic(TaskStarter.class.getModifiers()));
+
+        var entryPoints = Stream.of(DurableContextImpl.class.getDeclaredMethods())
+                .filter(method ->
+                        method.getName().equals("dag") || method.getName().equals("getLogicalContextId"))
+                .collect(Collectors.toList());
+        assertEquals(3, entryPoints.size());
+        for (var method : entryPoints) {
+            assertFalse(Modifier.isPublic(method.getModifiers()), method.getName());
+        }
+
         for (var method : DurableContext.class.getMethods()) {
             assertFalse(method.getName().equals("dag"));
         }

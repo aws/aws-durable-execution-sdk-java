@@ -39,6 +39,7 @@ public final class DagContext {
     private final Operation dagOperation;
     private final Map<String, TaskHandle<?>> tasks = new LinkedHashMap<>();
     private volatile boolean closed;
+    private RuntimeException registrationError;
 
     DagContext(String logicalDagId, String dagName) {
         this(logicalDagId, logicalDagId, dagName);
@@ -94,25 +95,36 @@ public final class DagContext {
     /** The one internal registration path. Every public task method calls it. */
     <T> TaskHandle<T> task(String name, TaskStarter<T> starter) {
         checkOpenAndOwned();
-        validateName(name);
-        if (tasks.containsKey(name)) {
-            throw new DagDuplicateTaskException(dagOperation, "Duplicate DAG task name: " + name);
+        try {
+            validateName(name);
+            if (tasks.containsKey(name)) {
+                throw new DagDuplicateTaskException(dagOperation, "Duplicate DAG task name: " + name);
+            }
+            var handle = new TaskHandle<>(this, name, logicalDagId + "-" + TASK_ID_MARKER + name, starter);
+            tasks.put(name, handle);
+            return handle;
+        } catch (RuntimeException e) {
+            recordRegistrationError(e);
+            throw e;
         }
-        var handle = new TaskHandle<>(this, name, logicalDagId + "-" + TASK_ID_MARKER + name, starter);
-        tasks.put(name, handle);
-        return handle;
     }
 
     void checkOpenAndOwned(TaskHandle<?>... deps) {
-        if (closed) {
-            throw new DagRegistrationClosedException(
-                    dagOperation, "DAG registration is closed. Register tasks only inside the registration callback.");
-        }
-        for (var dep : deps) {
-            if (dep.owner() != this) {
-                throw new DagForeignDependencyException(
-                        dagOperation, "Task '" + dep.name() + "' was not created by this DAG's registration");
+        try {
+            if (closed) {
+                throw new DagRegistrationClosedException(
+                        dagOperation,
+                        "DAG registration is closed. Register tasks only inside the registration callback.");
             }
+            for (var dep : deps) {
+                if (dep.owner() != this) {
+                    throw new DagForeignDependencyException(
+                            dagOperation, "Task '" + dep.name() + "' was not created by this DAG's registration");
+                }
+            }
+        } catch (RuntimeException e) {
+            recordRegistrationError(e);
+            throw e;
         }
     }
 
@@ -128,6 +140,19 @@ public final class DagContext {
     /** Closes registration. */
     void close() {
         closed = true;
+    }
+
+    /** Throws the first registration error that the callback caught. */
+    void throwIfRegistrationFailed() {
+        if (registrationError != null) {
+            throw registrationError;
+        }
+    }
+
+    private void recordRegistrationError(RuntimeException error) {
+        if (registrationError == null) {
+            registrationError = error;
+        }
     }
 
     /** Throws {@link DagCycleException} when the dependencies of the registered tasks form a cycle. */
