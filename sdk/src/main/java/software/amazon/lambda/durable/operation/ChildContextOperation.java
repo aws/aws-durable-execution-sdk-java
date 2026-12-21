@@ -19,7 +19,6 @@ import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
-import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.CallbackFailedException;
 import software.amazon.lambda.durable.exception.CallbackSubmitterException;
@@ -230,13 +229,28 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     @Override
     public T get() {
         var op = waitForOperationCompletion();
-        // Only a newly executed result advances its consumer. Reconstructing an older result is replay.
-        if (executedChildContext != null
-                && !replayChildren.get()
-                && !executedChildContext.isReplaying()
-                && BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
-            consumer.setExecutionMode();
+        // A virtual context has no record and runs again in every invocation, so its result is new only if its body did
+        // something new. Any other child is new if its completion was recorded during this invocation. A branch that
+        // its
+        // finished parallel or map left behind is never recorded as completed.
+        var resultIsNew = isVirtual
+                ? executedChildContext != null && executedChildContext.hasNewWork()
+                : isTerminalStatus(op.status()) && !executionManager.wasCompletedAtInvocationStart(getOperationId());
+        if (resultIsNew) {
+            moveConsumerToExecutionMode();
         }
+        return readResult(op);
+    }
+
+    /**
+     * Returns the result to the coordinator of a map or parallel. The coordinator is not user code, and the current
+     * context of its pool thread can be left over from another handler, so no context leaves replay.
+     */
+    T getForCoordinator() {
+        return readResult(waitForOperationCompletion());
+    }
+
+    private T readResult(Operation op) {
         if (cachedOperationResult.get() != null) {
             // we have a result, just return it directly
             return cachedOperationResult.get().get();

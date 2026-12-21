@@ -61,6 +61,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     private final DurableContextImpl parentContext;
     private final boolean isVirtual;
     private boolean isReplaying;
+    private boolean hasNewWork;
 
     /** Shared initialization — sets all fields. */
     private DurableContextImpl(
@@ -457,10 +458,20 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
     }
 
     /**
-     * Transitions this context from replay to execution mode. Called when the first un-cached operation is encountered.
+     * Returns whether this context started an operation without a record, or read a new result, in this invocation.
+     * Unlike {@link #isReplaying()}, it does not count a context that only had nothing to replay.
+     */
+    public boolean hasNewWork() {
+        return hasNewWork;
+    }
+
+    /**
+     * Transitions this context from replay to execution mode. Called when the context starts an operation without a
+     * record or reads a new result.
      */
     public void setExecutionMode() {
         this.isReplaying = false;
+        this.hasNewWork = true;
     }
 
     /**

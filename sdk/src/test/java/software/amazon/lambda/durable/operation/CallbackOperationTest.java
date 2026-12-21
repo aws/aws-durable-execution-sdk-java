@@ -3,6 +3,7 @@
 package software.amazon.lambda.durable.operation;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -20,6 +21,7 @@ import software.amazon.awssdk.services.lambda.model.*;
 import software.amazon.lambda.durable.DurableConfig;
 import software.amazon.lambda.durable.TestUtils;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.client.DurableExecutionClient;
 import software.amazon.lambda.durable.config.CallbackConfig;
 import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
@@ -236,6 +238,74 @@ class CallbackOperationTest {
             } else {
                 verify(consumer, never()).setExecutionMode();
             }
+        } finally {
+            BaseContext.CONTEXT.remove();
+        }
+    }
+
+    @Test
+    void callbackCompletedByCheckpointResponseBeforeItsReplay_consumerLeavesReplay() {
+        var startedCallback = Operation.builder()
+                .id(OPERATION_ID)
+                .name(OPERATION_NAME)
+                .type(OperationType.CALLBACK)
+                .subType(OperationSubType.CALLBACK.getValue())
+                .status(OperationStatus.STARTED)
+                .callbackDetails(
+                        CallbackDetails.builder().callbackId("callback-id").build())
+                .build();
+        var completedCallback = startedCallback.toBuilder()
+                .status(OperationStatus.SUCCEEDED)
+                .callbackDetails(CallbackDetails.builder()
+                        .callbackId("callback-id")
+                        .result("\"approved\"")
+                        .build())
+                .build();
+        var client = mock(DurableExecutionClient.class);
+        when(client.checkpoint(any(), any(), any()))
+                .thenReturn(CheckpointDurableExecutionResponse.builder()
+                        .checkpointToken("next-token")
+                        .newExecutionState(CheckpointUpdatedExecutionState.builder()
+                                .operations(completedCallback)
+                                .build())
+                        .build());
+        var execution = Operation.builder()
+                .id(EXECUTION_OP_ID)
+                .type(OperationType.EXECUTION)
+                .status(OperationStatus.STARTED)
+                .build();
+        var executionManager = new ExecutionManager(
+                new DurableExecutionInput(
+                        EXECUTION_ARN,
+                        "test-token",
+                        CheckpointUpdatedExecutionState.builder()
+                                .operations(execution, startedCallback)
+                                .build()),
+                DurableConfig.builder().withDurableExecutionClient(client).build(),
+                null);
+        executionManager.setCurrentThreadContext(new ThreadContext("Root", ThreadType.CONTEXT));
+        when(durableContext.getExecutionManager()).thenReturn(executionManager);
+
+        // The response to the checkpoint of another operation delivers the completion before the callback is created.
+        executionManager
+                .sendOperationUpdate(OperationUpdate.builder()
+                        .id("other")
+                        .type(OperationType.STEP)
+                        .action(OperationAction.START)
+                        .build())
+                .join();
+        var consumer = mock(DurableContextImpl.class);
+        var operation = new CallbackOperation<>(
+                OPERATION_IDENTIFIER,
+                TypeToken.get(String.class),
+                CallbackConfig.builder().serDes(new JacksonSerDes()).build(),
+                durableContext);
+        operation.execute();
+
+        DurableContextImpl.setCurrentContext(consumer);
+        try {
+            assertEquals("approved", operation.get());
+            verify(consumer).setExecutionMode();
         } finally {
             BaseContext.CONTEXT.remove();
         }

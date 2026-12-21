@@ -3,17 +3,27 @@
 package software.amazon.lambda.durable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.lang.reflect.Proxy;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.Logger;
 import software.amazon.lambda.durable.config.MapConfig;
 import software.amazon.lambda.durable.config.NestingType;
+import software.amazon.lambda.durable.config.ParallelConfig;
 import software.amazon.lambda.durable.config.StepConfig;
+import software.amazon.lambda.durable.config.StepSemantics;
+import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.model.ExecutionStatus;
 import software.amazon.lambda.durable.retry.RetryDecision;
 import software.amazon.lambda.durable.testing.LocalDurableTestRunner;
@@ -248,7 +258,89 @@ class ReplayModeAfterSuspensionTest {
     }
 
     @Test
-    void stepRetriedAfterDelay_codeAfterStepIsNotReplay() {
+    void virtualRetryContextWithoutOperations_staysReplay() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            var logger = ctx.getLogger(delegate);
+            var value = ctx.withRetry("retry", (attempt, c) -> "ok");
+            logger.info("after retry");
+            ctx.wait("pause", Duration.ofSeconds(1));
+            logger.info("after wait");
+            return value;
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        runner.advanceTime();
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("after retry", "after wait"), messages);
+    }
+
+    @Test
+    void completedFlatBranchWithoutOperations_readerStaysReplay() {
+        var messages = new ArrayList<String>();
+        var delegate = recordingLogger(messages);
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            var logger = ctx.getLogger(delegate);
+            var parallel = ctx.parallel(
+                    "par",
+                    ParallelConfig.builder().nestingType(NestingType.FLAT).build());
+            DurableFuture<String> branch;
+            try (parallel) {
+                branch = parallel.branch("a", String.class, c -> "A");
+            }
+            parallel.get();
+            var value = branch.get();
+            logger.info("after branch");
+            ctx.wait("pause", Duration.ofSeconds(1));
+            logger.info("after wait");
+            return value;
+        });
+
+        assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+        runner.advanceTime();
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        assertEquals(List.of("after branch", "after wait"), messages);
+    }
+
+    /** Every pool thread starts with the context of the finished retry block, as a reused thread can. */
+    @Test
+    void coordinatorOnReusedThread_doesNotTakeUnrelatedContextOutOfReplay() {
+        var retryContext = new AtomicReference<DurableContext>();
+        var pool = new ThreadPoolExecutor(0, 16, 1, TimeUnit.SECONDS, new SynchronousQueue<>()) {
+            @Override
+            protected void beforeExecute(Thread thread, Runnable task) {
+                BaseContext.CONTEXT.set((BaseContext) retryContext.get());
+            }
+        };
+        var runner = LocalDurableTestRunner.create(
+                String.class,
+                (input, ctx) -> {
+                    var value = ctx.withRetry("retry", (attempt, c) -> {
+                        retryContext.set(c);
+                        return c.step("work", String.class, s -> "v");
+                    });
+                    ctx.map("items", List.of("a"), String.class, (item, index, itemCtx) -> {
+                        itemCtx.wait("pause", Duration.ofSeconds(1));
+                        return item;
+                    });
+                    return value;
+                },
+                DurableConfig.builder().withExecutorService(pool).build());
+
+        try {
+            assertEquals(ExecutionStatus.PENDING, runner.run("x").getStatus());
+            runner.advanceTime();
+            assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+            assertTrue(retryContext.get().isReplaying());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @ParameterizedTest
+    @EnumSource(names = {"AT_LEAST_ONCE", "AT_LEAST_ONCE_ASYNC"})
+    void stepRetriedAfterDelay_codeAfterStepIsNotReplay(StepSemantics semantics) {
         var messages = new ArrayList<String>();
         var delegate = recordingLogger(messages);
         var attempts = new AtomicInteger();
@@ -265,6 +357,7 @@ class ReplayModeAfterSuspensionTest {
                         return "ok";
                     },
                     StepConfig.builder()
+                            .semanticsPerRetry(semantics)
                             .retryStrategy((error, attempt) -> RetryDecision.retry(Duration.ofSeconds(1)))
                             .build());
             logger.info("after step");

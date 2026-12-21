@@ -347,7 +347,7 @@ public class MapOperation<I, O> extends ConcurrencyOperation<MapResult<O>> {
                 resultItems.set(i, MapResult.MapResultItem.skipped());
             } else {
                 try {
-                    resultItems.set(i, MapResult.MapResultItem.succeeded(branch.get()));
+                    resultItems.set(i, MapResult.MapResultItem.succeeded(branch.getForCoordinator()));
                 } catch (Throwable exception) {
                     Throwable throwable = ExceptionHelper.unwrapCompletableFuture(exception);
                     if (throwable instanceof SuspendExecutionException suspendExecutionException) {

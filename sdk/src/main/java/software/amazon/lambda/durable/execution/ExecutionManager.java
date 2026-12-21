@@ -102,6 +102,7 @@ public class ExecutionManager implements SafeCloseable {
     private final DurableConfig durableConfig;
     private final Set<String> updatedOperationIdsSinceLastInvocation;
     private final Set<String> initialOperationIds;
+    private final Set<String> initialCompletedOperationIds;
 
     // ===== Plugins =====
     // Created per invocation, alongside this manager: the runner materializes one plugin instance per configured
@@ -192,6 +193,10 @@ public class ExecutionManager implements SafeCloseable {
         // this invocation, so this set is what distinguishes replayed operations from freshly-started ones for the
         // plugin hooks' isReplay indicators.
         this.initialOperationIds = Set.copyOf(operationStorage.keySet());
+        this.initialCompletedOperationIds = operationStorage.values().stream()
+                .filter(op -> isTerminalStatus(op.status()))
+                .map(Operation::id)
+                .collect(Collectors.toUnmodifiableSet());
 
         // Start in REPLAY mode if we have more than just the initial EXECUTION operation
         this.executionMode =
@@ -276,6 +281,18 @@ public class ExecutionManager implements SafeCloseable {
      */
     public boolean wasObservedAtInvocationStart(String operationId) {
         return initialOperationIds.contains(operationId);
+    }
+
+    /**
+     * Returns {@code true} if the given operation was already finished in the checkpointed state delivered at the start
+     * of this invocation. A checkpoint response can finish an operation before the handler creates it again, so the
+     * status in the current state does not tell this.
+     *
+     * @param operationId the operation ID to check
+     * @return true if the operation was in a terminal status in this invocation's initial state
+     */
+    public boolean wasCompletedAtInvocationStart(String operationId) {
+        return initialCompletedOperationIds.contains(operationId);
     }
 
     /** Returns the ids of the operations delivered in this invocation's initial state. */
