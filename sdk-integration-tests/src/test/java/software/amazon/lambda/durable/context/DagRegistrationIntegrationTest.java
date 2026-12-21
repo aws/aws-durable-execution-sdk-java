@@ -109,6 +109,33 @@ class DagRegistrationIntegrationTest {
     }
 
     @Test
+    void caughtRegistrationErrorWinsOverLaterCycleLiveAndOnReplay() {
+        var registrations = new AtomicInteger();
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            ((DurableContextImpl) ctx).dag("caught-then-cycle", d -> {
+                registrations.incrementAndGet();
+                var a = d.step("a", String.class, (deps, c) -> "v");
+                try {
+                    d.step("a", String.class, (deps, c) -> "w");
+                } catch (DagDuplicateTaskException expected) {
+                    // The recorded error must be raised before cycle validation.
+                }
+                a.reads(a);
+            });
+            return "unreachable";
+        });
+
+        for (var run = 0; run < 2; run++) {
+            var result = runner.run("x");
+            assertEquals(ExecutionStatus.FAILED, result.getStatus());
+            assertEquals(
+                    DagDuplicateTaskException.class.getName(),
+                    result.getError().orElseThrow().errorType());
+        }
+        assertEquals(1, registrations.get(), "a failed DAG replays without running register");
+    }
+
+    @Test
     void stepRejectsNullFunctionDuringRegistration() {
         var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
             ((DurableContextImpl) ctx).dag("dag", d -> d.step("a", String.class, null));
