@@ -4,6 +4,7 @@ package software.amazon.lambda.durable.config;
 
 import java.util.Objects;
 import software.amazon.lambda.durable.serde.SerDes;
+import software.amazon.lambda.durable.util.ParameterValidator;
 
 /**
  * Configuration options for RunInChildContext operations in durable executions.
@@ -13,10 +14,12 @@ import software.amazon.lambda.durable.serde.SerDes;
 public class RunInChildContextConfig {
     private final SerDes serDes;
     private final Boolean isVirtual;
+    private final String subType;
 
     private RunInChildContextConfig(Builder builder) {
         this.serDes = builder.serDes;
         this.isVirtual = Objects.requireNonNullElse(builder.isVirtual, false);
+        this.subType = builder.subType;
     }
 
     /**
@@ -32,8 +35,16 @@ public class RunInChildContextConfig {
         return isVirtual;
     }
 
+    /**
+     * Returns the custom subtype recorded for this child context, or null if not specified (uses
+     * {@code RunInChildContext}).
+     */
+    public String subType() {
+        return subType;
+    }
+
     public Builder toBuilder() {
-        return new Builder().serDes(serDes).isVirtual(isVirtual);
+        return new Builder().serDes(serDes).isVirtual(isVirtual).subType(subType);
     }
 
     /**
@@ -49,6 +60,7 @@ public class RunInChildContextConfig {
     public static class Builder {
         private SerDes serDes;
         private Boolean isVirtual;
+        private String subType;
 
         private Builder() {}
 
@@ -75,6 +87,23 @@ public class RunInChildContextConfig {
          */
         public Builder isVirtual(Boolean isVirtual) {
             this.isVirtual = isVirtual;
+            return this;
+        }
+
+        /**
+         * Sets the subtype recorded for the child context in execution history and passed to plugins.
+         *
+         * <p>Replay compares the subtype with the checkpoint, so changing it is a breaking change for executions that
+         * are already in progress.
+         *
+         * @param subType 1 to 32 characters from {@code [a-zA-Z0-9-_]}, or null or empty to use
+         *     {@code RunInChildContext}
+         * @return this builder for method chaining
+         * @throws IllegalArgumentException if the subtype is not supported
+         */
+        public Builder subType(String subType) {
+            ParameterValidator.validateSubType(subType);
+            this.subType = subType;
             return this;
         }
 
