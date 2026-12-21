@@ -109,6 +109,57 @@ class DagRegistrationIntegrationTest {
     }
 
     @Test
+    void stepRejectsNullFunctionDuringRegistration() {
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            ((DurableContextImpl) ctx).dag("dag", d -> d.step("a", String.class, null));
+            return "unreachable";
+        });
+
+        var result = runner.run("x");
+
+        assertEquals(ExecutionStatus.FAILED, result.getStatus());
+        assertEquals(
+                NullPointerException.class.getName(),
+                result.getError().orElseThrow().errorType());
+    }
+
+    @Test
+    void triggerRuleRejectsNullDuringRegistration() {
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            ((DurableContextImpl) ctx).dag("dag", d -> {
+                var task = d.step("a", String.class, (deps, c) -> "v");
+                task.triggerRule(null);
+            });
+            return "unreachable";
+        });
+
+        var result = runner.run("x");
+
+        assertEquals(ExecutionStatus.FAILED, result.getStatus());
+        assertEquals(
+                NullPointerException.class.getName(),
+                result.getError().orElseThrow().errorType());
+    }
+
+    @Test
+    void runIfRejectsNullDuringRegistration() {
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            ((DurableContextImpl) ctx).dag("dag", d -> {
+                var task = d.step("a", String.class, (deps, c) -> "v");
+                task.runIf(null);
+            });
+            return "unreachable";
+        });
+
+        var result = runner.run("x");
+
+        assertEquals(ExecutionStatus.FAILED, result.getStatus());
+        assertEquals(
+                NullPointerException.class.getName(),
+                result.getError().orElseThrow().errorType());
+    }
+
+    @Test
     void validRegistrationFailsAsNotImplemented() {
         var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
             ((DurableContextImpl) ctx).dag("ok", d -> {

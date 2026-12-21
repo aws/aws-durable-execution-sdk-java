@@ -307,6 +307,26 @@ class DagRegistrationTest {
         assertThrows(ChildContextFailedException.class, () -> context.dag("my-dag", d -> {}));
     }
 
+    // ---- null argument validation ----
+
+    @Test
+    void dagRejectsNullRegisterCallback() {
+        var context = createContext(List.of());
+
+        var thrown = assertThrows(NullPointerException.class, () -> context.dag("my-dag", null));
+
+        assertEquals("register cannot be null", thrown.getMessage());
+    }
+
+    @Test
+    void dagRejectsNullConfig() {
+        var context = createContext(List.of());
+
+        var thrown = assertThrows(NullPointerException.class, () -> context.dag("my-dag", d -> {}, null));
+
+        assertEquals("config cannot be null", thrown.getMessage());
+    }
+
     @Test
     void handleMethodsAfterRegistrationReturnsThrow() {
         var d = newDag();
