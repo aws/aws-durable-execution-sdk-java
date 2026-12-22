@@ -8,20 +8,17 @@ import software.amazon.lambda.durable.annotations.Experimental;
 /**
  * Configuration for a DAG.
  *
- * <p>The configuration sets the concurrency limit, the early-completion rules, and the default nesting of map and
- * parallel tasks.
+ * <p>The configuration sets the concurrency limit and the default nesting of map and parallel tasks.
  */
 @Experimental
 public class DagConfig {
     private static final int DEFAULT_MAX_CONCURRENCY = 40;
 
     private final Integer maxConcurrency;
-    private final CompletionConfig completionConfig;
     private final NestingType nesting;
 
     private DagConfig(Builder builder) {
         this.maxConcurrency = Objects.requireNonNullElse(builder.maxConcurrency, DEFAULT_MAX_CONCURRENCY);
-        this.completionConfig = Objects.requireNonNullElse(builder.completionConfig, CompletionConfig.allCompleted());
         this.nesting = Objects.requireNonNullElse(builder.nesting, NestingType.NESTED);
     }
 
@@ -29,12 +26,6 @@ public class DagConfig {
     @Experimental
     public Integer maxConcurrency() {
         return maxConcurrency;
-    }
-
-    /** Returns the early-completion rules. Defaults to draining all tasks. */
-    @Experimental
-    public CompletionConfig completionConfig() {
-        return completionConfig;
     }
 
     /** Returns the default nesting for map and parallel tasks. Defaults to {@link NestingType#NESTED}. */
@@ -46,10 +37,7 @@ public class DagConfig {
     /** Returns a builder initialized with this configuration. */
     @Experimental
     public Builder toBuilder() {
-        return new Builder()
-                .maxConcurrency(maxConcurrency)
-                .completionConfig(completionConfig)
-                .nesting(nesting);
+        return new Builder().maxConcurrency(maxConcurrency).nesting(nesting);
     }
 
     /** Creates a builder for {@link DagConfig}. */
@@ -62,7 +50,6 @@ public class DagConfig {
     @Experimental
     public static class Builder {
         private Integer maxConcurrency;
-        private CompletionConfig completionConfig;
         private NestingType nesting;
 
         private Builder() {}
@@ -79,18 +66,6 @@ public class DagConfig {
                 throw new IllegalArgumentException("maxConcurrency must be at least 1, got: " + maxConcurrency);
             }
             this.maxConcurrency = maxConcurrency;
-            return this;
-        }
-
-        /**
-         * Sets the early-completion rules.
-         *
-         * @param completionConfig the completion rules, or null for the default of draining all tasks
-         * @return this builder
-         */
-        @Experimental
-        public Builder completionConfig(CompletionConfig completionConfig) {
-            this.completionConfig = completionConfig;
             return this;
         }
 
