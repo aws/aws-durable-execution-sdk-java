@@ -4,6 +4,7 @@ package software.amazon.lambda.durable.context;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -79,7 +80,13 @@ class DagRegistrationIntegrationTest {
         var replay = runner.run("x");
         assertEquals(ExecutionStatus.FAILED, replay.getStatus());
         assertEquals(error.getName(), replay.getError().orElseThrow().errorType());
-        assertEquals(1, registrations.get(), "a failed DAG replays without running register");
+        // A late registration fails the execution before the DAG checkpoints its own failure. So the replay runs
+        // register again and fails the same way. Every other error is checkpointed with the DAG and replays from it.
+        var expectedRegistrations = error == DagRegistrationClosedException.class ? 2 : 1;
+        assertEquals(
+                expectedRegistrations,
+                registrations.get(),
+                "a checkpointed DAG failure replays without running register");
     }
 
     @Test
@@ -184,6 +191,36 @@ class DagRegistrationIntegrationTest {
         assertEquals(
                 NullPointerException.class.getName(),
                 result.getError().orElseThrow().errorType());
+    }
+
+    @Test
+    void caughtLateRegistrationStillFailsTheExecutionLiveAndOnReplay() {
+        var stored = new AtomicReference<DagContext>();
+        var runner = LocalDurableTestRunner.create(String.class, (input, ctx) -> {
+            try {
+                ((DurableContextImpl) ctx).dag("first", d -> {
+                    d.step("a", String.class, (deps, c) -> "v");
+                    stored.set(d);
+                });
+            } catch (UnsupportedOperationException expected) {
+                // registration passed. The DAG then fails as not implemented
+            }
+            try {
+                stored.get().step("late", String.class, (deps, c) -> "v");
+            } catch (DagRegistrationClosedException expected) {
+                // The execution must still fail after the caller catches the error.
+            }
+            ctx.wait("pause", Duration.ofSeconds(1));
+            return "done";
+        });
+
+        for (var run = 0; run < 2; run++) {
+            var result = runner.run("x");
+            assertEquals(ExecutionStatus.FAILED, result.getStatus());
+            assertEquals(
+                    DagRegistrationClosedException.class.getName(),
+                    result.getError().orElseThrow().errorType());
+        }
     }
 
     @Test

@@ -150,6 +150,27 @@ class DagRegistrationTest {
     }
 
     @Test
+    @Timeout(30)
+    void deepDependencyChainDoesNotOverflowTheStack() {
+        // All handles exist before any edge, so the first traversal follows the whole chain. A recursive search
+        // overflows the thread stack here. The explicit stack does not.
+        var chainLength = 20_000;
+        var d = newDag();
+        var handles = new ArrayList<TaskHandle<String>>();
+        for (var i = 0; i < chainLength; i++) {
+            handles.add(d.step("t" + i, String.class, (deps, ctx) -> "v"));
+        }
+        for (var i = 0; i < chainLength - 1; i++) {
+            handles.get(i).after(handles.get(i + 1));
+        }
+
+        d.validateAcyclic();
+
+        handles.get(chainLength - 1).after(handles.get(0));
+        assertThrows(DagCycleException.class, d::validateAcyclic);
+    }
+
+    @Test
     void selfDependencyIsACycle() {
         var d = newDag();
         var a = d.step("a", String.class, (deps, ctx) -> "v");

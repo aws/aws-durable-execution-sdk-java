@@ -73,7 +73,7 @@ class ConcurrencyOperationTest {
                 .thenReturn(DurableConfig.builder()
                         .withExecutorService(Executors.newCachedThreadPool())
                         .build());
-        when(durableContext.createChildContext(anyString(), anyString(), anyBoolean()))
+        when(durableContext.createChildContext(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(childContext);
         when(executionManager.getCurrentThreadContext()).thenReturn(new ThreadContext("Root", ThreadType.CONTEXT));
         // All child operations are NOT in replay
@@ -459,6 +459,7 @@ class ConcurrencyOperationTest {
         @Override
         protected <R> ChildContextOperation<R> createItem(
                 String operationId,
+                String logicalOperationId,
                 String name,
                 Function<DurableContext, R> function,
                 TypeToken<R> resultType,

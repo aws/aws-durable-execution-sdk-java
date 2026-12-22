@@ -3,7 +3,8 @@
 package software.amazon.lambda.durable.context;
 
 import java.util.ArrayDeque;
-import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
@@ -19,6 +20,7 @@ import software.amazon.lambda.durable.exception.DagDuplicateTaskException;
 import software.amazon.lambda.durable.exception.DagForeignDependencyException;
 import software.amazon.lambda.durable.exception.DagInvalidTaskNameException;
 import software.amazon.lambda.durable.exception.DagRegistrationClosedException;
+import software.amazon.lambda.durable.exception.UnrecoverableDurableExecutionException;
 import software.amazon.lambda.durable.model.OperationSubType;
 
 /**
@@ -112,9 +114,11 @@ public final class DagContext {
     void checkOpenAndOwned(TaskHandle<?>... deps) {
         try {
             if (closed) {
-                throw new DagRegistrationClosedException(
+                var late = new DagRegistrationClosedException(
                         dagOperation,
                         "DAG registration is closed. Register tasks only inside the registration callback.");
+                failExecution(late);
+                throw late;
             }
             for (var dep : deps) {
                 if (dep.owner() != this) {
@@ -137,6 +141,24 @@ public final class DagContext {
         }
     }
 
+    /**
+     * Fails the execution with a late-registration error. A caller can catch the error that a closed DAG throws, and
+     * the DAG has already ended, so no DAG is left to fail. The execution would then finish as a success. So the
+     * execution records the error as its failure before the error is thrown. The failure is the first one recorded, so
+     * a later failure does not replace it. Without a current context, such as in a unit test of the DAG alone, there is
+     * no execution to fail.
+     */
+    private static void failExecution(DagRegistrationClosedException late) {
+        if (BaseContext.getCurrentContext() instanceof BaseContextImpl current) {
+            try {
+                current.getExecutionManager()
+                        .terminateExecution(new UnrecoverableDurableExecutionException(late.getErrorObject()));
+            } catch (UnrecoverableDurableExecutionException recorded) {
+                // terminateExecution records the failure and then throws it. The caller throws the original error.
+            }
+        }
+    }
+
     /** Closes registration. */
     void close() {
         closed = true;
@@ -155,27 +177,50 @@ public final class DagContext {
         }
     }
 
-    /** Throws {@link DagCycleException} when the dependencies of the registered tasks form a cycle. */
+    /**
+     * Throws {@link DagCycleException} when the dependencies of the registered tasks form a cycle.
+     *
+     * <p>The search uses an explicit stack. A recursive search would overflow the thread stack on a long, valid chain,
+     * because registration sets no limit on the chain length. A task is {@code VISITING} while it is on the stack and
+     * {@code DONE} after all of its dependencies are checked. A dependency that is already {@code DONE} is skipped, so
+     * each task is expanded once.
+     */
     void validateAcyclic() {
-        var visiting = new ArrayDeque<TaskHandle<?>>();
-        var done = new HashMap<TaskHandle<?>, Boolean>();
-        for (var task : tasks.values()) {
-            visit(task, visiting, done);
+        var state = new IdentityHashMap<TaskHandle<?>, Boolean>();
+        for (var root : tasks.values()) {
+            if (state.containsKey(root)) {
+                continue;
+            }
+            var stack = new ArrayDeque<Frame>();
+            state.put(root, Boolean.FALSE);
+            stack.push(new Frame(root));
+            while (!stack.isEmpty()) {
+                var frame = stack.peek();
+                if (!frame.dependencies.hasNext()) {
+                    state.put(frame.task, Boolean.TRUE);
+                    stack.pop();
+                    continue;
+                }
+                var dep = frame.dependencies.next();
+                var depState = state.get(dep);
+                if (depState == null) {
+                    state.put(dep, Boolean.FALSE);
+                    stack.push(new Frame(dep));
+                } else if (!depState) {
+                    throw new DagCycleException(dagOperation, "DAG dependency cycle through task '" + dep.name() + "'");
+                }
+            }
         }
     }
 
-    private void visit(TaskHandle<?> task, ArrayDeque<TaskHandle<?>> visiting, Map<TaskHandle<?>, Boolean> done) {
-        if (done.containsKey(task)) {
-            return;
+    /** One task on the explicit stack of {@link #validateAcyclic()}, with the dependencies left to check. */
+    private static final class Frame {
+        private final TaskHandle<?> task;
+        private final Iterator<TaskHandle<?>> dependencies;
+
+        private Frame(TaskHandle<?> task) {
+            this.task = task;
+            this.dependencies = task.dependencies().iterator();
         }
-        if (visiting.contains(task)) {
-            throw new DagCycleException(dagOperation, "DAG dependency cycle through task '" + task.name() + "'");
-        }
-        visiting.push(task);
-        for (var dep : task.dependencies()) {
-            visit(dep, visiting, done);
-        }
-        visiting.pop();
-        done.put(task, true);
     }
 }

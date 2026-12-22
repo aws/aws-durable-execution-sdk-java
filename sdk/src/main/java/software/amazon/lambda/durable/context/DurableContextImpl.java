@@ -102,7 +102,7 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             DurableContextImpl parentContext,
             String logicalContextId) {
         super(executionManager, durableConfig, lambdaContext, contextId, contextName, ThreadType.CONTEXT);
-        operationIdGenerator = new OperationIdGenerator(contextId);
+        operationIdGenerator = new OperationIdGenerator(contextId, logicalContextId);
         this.parentContext = parentContext;
         this.isVirtual = isVirtual;
         this.logicalContextId = logicalContextId;
@@ -416,18 +416,17 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
             config = config.toBuilder().serDes(getDurableConfig().getSerDes()).build();
         }
 
-        var logicalOperationId =
-                explicitOperationId != null ? explicitOperationId : operationIdGenerator.nextLogicalOperationId();
-        var operationId = OperationIdGenerator.hashOperationId(logicalOperationId);
+        // The native ID keeps its hashed-prefix form. The logical ID uses the logical context prefix.
+        var operationIds = operationIdsFor(explicitOperationId);
 
         var operation = new ChildContextOperation<>(
-                OperationIdentifier.of(operationId, name, subType),
+                OperationIdentifier.of(operationIds.operationId(), name, subType),
                 func,
                 resultType,
                 config,
                 this,
                 null,
-                logicalOperationId);
+                operationIds.logicalOperationId());
 
         operation.execute();
         return operation;
@@ -485,16 +484,17 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
         // Convert to List for deterministic index-based access
         var itemList = List.copyOf(items);
         var iterationNames = MapOperation.resolveIterationNames(name, itemList, config);
-        var operationId = operationIdFor(explicitOperationId);
+        var operationIds = operationIdsFor(explicitOperationId);
 
         var operation = new MapOperation<>(
-                OperationIdentifier.of(operationId, name, OperationSubType.MAP),
+                OperationIdentifier.of(operationIds.operationId(), name, OperationSubType.MAP),
                 itemList,
                 function,
                 resultType,
                 config,
                 iterationNames,
-                this);
+                this,
+                operationIds.logicalOperationId());
         operation.execute();
         return operation;
     }
@@ -520,13 +520,14 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
 
     private ParallelDurableFuture parallel(String name, ParallelConfig config, String explicitOperationId) {
         Objects.requireNonNull(config, "config cannot be null");
-        var operationId = operationIdFor(explicitOperationId);
+        var operationIds = operationIdsFor(explicitOperationId);
 
         var parallelOp = new ParallelOperation(
-                OperationIdentifier.of(operationId, name, OperationSubType.PARALLEL),
+                OperationIdentifier.of(operationIds.operationId(), name, OperationSubType.PARALLEL),
                 getDurableConfig().getSerDes(),
                 this,
-                config);
+                config,
+                operationIds.logicalOperationId());
 
         parallelOp.execute();
 
@@ -811,10 +812,15 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * supplied ID against the checkpoint log exactly as it does for a counter ID.
      */
     private String operationIdFor(String explicitOperationId) {
+        return operationIdsFor(explicitOperationId).operationId();
+    }
+
+    private OperationIdGenerator.OperationIds operationIdsFor(String explicitOperationId) {
         if (explicitOperationId != null) {
-            return OperationIdGenerator.hashOperationId(explicitOperationId);
+            return new OperationIdGenerator.OperationIds(
+                    OperationIdGenerator.hashOperationId(explicitOperationId), explicitOperationId);
         }
-        return nextOperationId();
+        return operationIdGenerator.nextOperationIds();
     }
 
     /** Returns whether this context is currently in replay mode. */

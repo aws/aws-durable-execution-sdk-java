@@ -6,6 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
@@ -15,6 +16,7 @@ import software.amazon.awssdk.services.lambda.model.Operation;
 import software.amazon.awssdk.services.lambda.model.OperationStatus;
 import software.amazon.awssdk.services.lambda.model.OperationType;
 import software.amazon.lambda.durable.DurableConfig;
+import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
 import software.amazon.lambda.durable.execution.ExecutionManager;
@@ -60,6 +62,73 @@ class DagLogicalIdIntegrationTest {
 
         assertEquals("1-DAG_NODE_T_a", handle.taskId());
         assertEquals(OperationIdGenerator.hashOperationId("1-DAG_NODE_T_a"), handle.operationId());
+    }
+
+    private static void registerIgnoringNotImplemented(DurableContext ctx, AtomicReference<TaskHandle<String>> handle) {
+        try {
+            ((DurableContextImpl) ctx).dag("nested-dag", d -> handle.set(d.step("a", String.class, (deps, c) -> "v")));
+        } catch (UnsupportedOperationException expected) {
+            // A valid DAG fails as not implemented after registration.
+        }
+    }
+
+    private void assertTaskId(String expectedLogicalId, AtomicReference<TaskHandle<String>> handle) {
+        assertEquals(expectedLogicalId, handle.get().taskId());
+        assertEquals(
+                OperationIdGenerator.hashOperationId(expectedLogicalId),
+                handle.get().operationId());
+    }
+
+    @Test
+    void dagInChildContextUsesLogicalDagId() {
+        var handle = new AtomicReference<TaskHandle<String>>();
+        var runner = LocalDurableTestRunner.create(String.class, (input, context) -> {
+            context.runInChildContext("outer", String.class, child -> {
+                registerIgnoringNotImplemented(child, handle);
+                return "v";
+            });
+            return "done";
+        });
+
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+
+        assertTaskId("1-1-DAG_NODE_T_a", handle);
+    }
+
+    @Test
+    void dagInMapItemUsesLogicalDagId() {
+        var handle = new AtomicReference<TaskHandle<String>>();
+        var runner = LocalDurableTestRunner.create(String.class, (input, context) -> {
+            context.map("items", List.of("x"), String.class, (item, index, child) -> {
+                registerIgnoringNotImplemented(child, handle);
+                return "v";
+            });
+            return "done";
+        });
+
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+
+        assertTaskId("1-1-1-DAG_NODE_T_a", handle);
+    }
+
+    @Test
+    void dagInParallelBranchUsesLogicalDagId() {
+        var handle = new AtomicReference<TaskHandle<String>>();
+        var runner = LocalDurableTestRunner.create(String.class, (input, context) -> {
+            var parallel = context.parallel("branches");
+            try (parallel) {
+                parallel.branch("only", String.class, child -> {
+                    registerIgnoringNotImplemented(child, handle);
+                    return "v";
+                });
+            }
+            parallel.get();
+            return "done";
+        });
+
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+
+        assertTaskId("1-1-1-DAG_NODE_T_a", handle);
     }
 
     @Test
