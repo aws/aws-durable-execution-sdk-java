@@ -100,7 +100,7 @@ public class ParallelOperation extends ConcurrencyOperation<ParallelResult> impl
             return ParallelResult.Status.SKIPPED;
         }
         try {
-            childContextOperation.get();
+            childContextOperation.getForCoordinator();
             return ParallelResult.Status.SUCCEEDED;
         } catch (Throwable t) {
             return ParallelResult.Status.FAILED;

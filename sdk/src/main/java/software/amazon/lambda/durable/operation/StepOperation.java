@@ -299,6 +299,8 @@ public class StepOperation<T> extends SerializableDurableOperation<T> {
     public T get() {
         executionManager.waitForOperationCompletion(this);
         if (succeededWithoutWaiting) {
+            // The step succeeded in this invocation, so its result is new.
+            moveConsumerToExecutionMode();
             // The SUCCEED checkpoint may not be answered yet, so storage may not hold the result.
             return deserializeResult(unsavedResult);
         }
