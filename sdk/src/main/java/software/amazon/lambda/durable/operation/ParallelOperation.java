@@ -55,6 +55,15 @@ public class ParallelOperation extends ConcurrencyOperation<ParallelResult> impl
             SerDes resultSerDes,
             DurableContextImpl durableContext,
             ParallelConfig config) {
+        this(operationIdentifier, resultSerDes, durableContext, config, operationIdentifier.operationId());
+    }
+
+    public ParallelOperation(
+            OperationIdentifier operationIdentifier,
+            SerDes resultSerDes,
+            DurableContextImpl durableContext,
+            ParallelConfig config,
+            String logicalOperationId) {
         super(
                 operationIdentifier,
                 TypeToken.get(ParallelResult.class),
@@ -62,7 +71,8 @@ public class ParallelOperation extends ConcurrencyOperation<ParallelResult> impl
                 durableContext,
                 config.maxConcurrency(),
                 config.completionConfig().completionDecisionFunction(),
-                config.nestingType());
+                config.nestingType(),
+                logicalOperationId);
     }
 
     @Override

@@ -105,12 +105,32 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
             int maxConcurrency,
             Function<CompletionConfig.CompletionStatus, CompletionConfig.CompletionDecision> shouldComplete,
             NestingType nestingType) {
+        this(
+                operationIdentifier,
+                resultTypeToken,
+                resultSerDes,
+                durableContext,
+                maxConcurrency,
+                shouldComplete,
+                nestingType,
+                operationIdentifier.operationId());
+    }
+
+    protected ConcurrencyOperation(
+            OperationIdentifier operationIdentifier,
+            TypeToken<T> resultTypeToken,
+            SerDes resultSerDes,
+            DurableContextImpl durableContext,
+            int maxConcurrency,
+            Function<CompletionConfig.CompletionStatus, CompletionConfig.CompletionDecision> shouldComplete,
+            NestingType nestingType,
+            String logicalOperationId) {
         super(operationIdentifier, resultTypeToken, resultSerDes, durableContext);
         this.maxConcurrency = maxConcurrency;
         this.shouldComplete = Objects.requireNonNull(shouldComplete, "shouldComplete cannot be null");
-        this.operationIdGenerator = new OperationIdGenerator(getOperationId());
+        this.operationIdGenerator = new OperationIdGenerator(getOperationId(), logicalOperationId);
         // root context of the concurrency operation is always non-virtual
-        this.rootContext = durableContext.createChildContext(getOperationId(), getName(), false);
+        this.rootContext = durableContext.createChildContext(getOperationId(), logicalOperationId, getName(), false);
         this.nestingType = nestingType;
         completionFuture.whenComplete((ignored, failure) -> {
             if (failure != null) {
@@ -124,16 +144,18 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
     /**
      * Creates a child context operation for a single item (branch or iteration).
      *
-     * @param operationId the unique operation ID for this item
+     * @param operationId the native, hashed operation ID
+     * @param logicalOperationId the un-hashed logical ID
      * @param name the name of this item
      * @param function the user function to execute
      * @param resultType the result type token
      * @param branchSubType the sub-type of the branch operation
      * @param <R> the result type of the child operation
-     * @return a new ChildContextOperation
+     * @return a child context operation for this item
      */
     protected <R> ChildContextOperation<R> createItem(
             String operationId,
+            String logicalOperationId,
             String name,
             Function<DurableContext, R> function,
             TypeToken<R> resultType,
@@ -148,7 +170,8 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
                         .isVirtual(nestingType == NestingType.FLAT)
                         .build(),
                 rootContext,
-                this);
+                this,
+                logicalOperationId);
     }
 
     /** Called when the concurrency operation completes. Subclasses define checkpointing behavior. */
@@ -168,8 +191,15 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
             SerDes serDes,
             OperationSubType branchSubType,
             boolean skipped) {
-        var operationId = this.operationIdGenerator.nextOperationId();
-        var childOp = createItem(operationId, name, function, resultType, serDes, branchSubType);
+        var operationIds = this.operationIdGenerator.nextOperationIds();
+        var childOp = createItem(
+                operationIds.operationId(),
+                operationIds.logicalOperationId(),
+                name,
+                function,
+                resultType,
+                serDes,
+                branchSubType);
         branches.add(childOp);
         if (!skipped) {
             logger.debug("Item enqueued {}", name);

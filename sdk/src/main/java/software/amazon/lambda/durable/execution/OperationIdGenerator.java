@@ -12,10 +12,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 public class OperationIdGenerator {
     private final AtomicInteger operationCounter;
     private final String operationIdPrefix;
+    private final String logicalOperationIdPrefix;
 
     public OperationIdGenerator(String contextId) {
+        this(contextId, contextId);
+    }
+
+    /**
+     * Creates a generator with separate native and logical prefixes. The native prefix is the context's hashed ID. The
+     * logical prefix is the context's un-hashed logical ID. A null logical ID falls back to the native context ID.
+     *
+     * @param contextId the hashed operation ID of the context, or null for the root context
+     * @param logicalContextId the un-hashed logical ID of the context, or null for the root context
+     */
+    public OperationIdGenerator(String contextId, String logicalContextId) {
         this.operationCounter = new AtomicInteger(0);
-        this.operationIdPrefix = contextId != null ? contextId + "-" : "";
+        this.operationIdPrefix = toPrefix(contextId);
+        this.logicalOperationIdPrefix = toPrefix(logicalContextId != null ? logicalContextId : contextId);
+    }
+
+    private static String toPrefix(String contextId) {
+        return contextId != null ? contextId + "-" : "";
     }
 
     /**
@@ -35,14 +52,35 @@ public class OperationIdGenerator {
     }
 
     /**
-     * Returns the next globally unique operation ID. Increments an internal counter, concatenates it with the context
-     * ID prefix ({@code contextId + "-" + counter}), and SHA-256 hashes the result. For root contexts the prefix is the
-     * EXECUTION operation ID; for child contexts it is the parent's hashed context ID. This produces IDs like
-     * {@code hash("execId-1")}, {@code hash("execId-2")} at the root level, and {@code hash("<parentHash>-1")},
-     * {@code hash("<parentHash>-2")} inside a child context.
+     * Returns the next logical operation ID before hashing. Increments an internal counter and concatenates it with the
+     * logical context ID prefix ({@code logicalContextId + "-" + counter}). For root contexts the prefix is empty.
+     *
+     * @return the un-hashed logical operation ID
+     */
+    public String nextLogicalOperationId() {
+        return logicalOperationIdPrefix + nextCounter();
+    }
+
+    /**
+     * Returns the next native operation ID. Increments an internal counter, concatenates it with the hashed context ID
+     * prefix, and SHA-256 hashes the result. This keeps the existing operation IDs for native operations.
+     *
+     * @return the hashed native operation ID
      */
     public String nextOperationId() {
-        var counter = String.valueOf(operationCounter.incrementAndGet());
-        return hashOperationId(operationIdPrefix + counter);
+        return hashOperationId(operationIdPrefix + nextCounter());
     }
+
+    /** Returns the next native operation ID and its matching logical ID from one counter value. */
+    public OperationIds nextOperationIds() {
+        var counter = nextCounter();
+        return new OperationIds(hashOperationId(operationIdPrefix + counter), logicalOperationIdPrefix + counter);
+    }
+
+    private String nextCounter() {
+        return String.valueOf(operationCounter.incrementAndGet());
+    }
+
+    /** The native and logical operation IDs produced from the same counter value. */
+    public record OperationIds(String operationId, String logicalOperationId) {}
 }
