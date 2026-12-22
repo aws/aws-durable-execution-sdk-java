@@ -459,7 +459,6 @@ class ConcurrencyOperationTest {
         @Override
         protected <R> ChildContextOperation<R> createItem(
                 String operationId,
-                String logicalOperationId,
                 String name,
                 Function<DurableContext, R> function,
                 TypeToken<R> resultType,

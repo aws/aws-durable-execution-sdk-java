@@ -6,10 +6,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -84,6 +86,9 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
     // added by the context thread and read by the coordinator and result aggregation
     private final List<ChildContextOperation<?>> branches = Collections.synchronizedList(new ArrayList<>());
 
+    // Logical, un-hashed item IDs keyed by native item ID. enqueueItem fills it before it calls createItem.
+    private final Map<String, String> logicalItemIds = new ConcurrentHashMap<>();
+
     // produced by the context thread and consumed by the coordinator
     private final Queue<ChildContextOperation<?>> pendingQueue = new ConcurrentLinkedQueue<>();
 
@@ -144,18 +149,16 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
     /**
      * Creates a child context operation for a single item (branch or iteration).
      *
-     * @param operationId the native, hashed operation ID
-     * @param logicalOperationId the un-hashed logical ID
+     * @param operationId the unique operation ID for this item
      * @param name the name of this item
      * @param function the user function to execute
      * @param resultType the result type token
      * @param branchSubType the sub-type of the branch operation
      * @param <R> the result type of the child operation
-     * @return a child context operation for this item
+     * @return a new ChildContextOperation
      */
     protected <R> ChildContextOperation<R> createItem(
             String operationId,
-            String logicalOperationId,
             String name,
             Function<DurableContext, R> function,
             TypeToken<R> resultType,
@@ -171,7 +174,7 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
                         .build(),
                 rootContext,
                 this,
-                logicalOperationId);
+                logicalItemIds.get(operationId));
     }
 
     /** Called when the concurrency operation completes. Subclasses define checkpointing behavior. */
@@ -192,14 +195,8 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
             OperationSubType branchSubType,
             boolean skipped) {
         var operationIds = this.operationIdGenerator.nextOperationIds();
-        var childOp = createItem(
-                operationIds.operationId(),
-                operationIds.logicalOperationId(),
-                name,
-                function,
-                resultType,
-                serDes,
-                branchSubType);
+        logicalItemIds.put(operationIds.operationId(), operationIds.logicalOperationId());
+        var childOp = createItem(operationIds.operationId(), name, function, resultType, serDes, branchSubType);
         branches.add(childOp);
         if (!skipped) {
             logger.debug("Item enqueued {}", name);
