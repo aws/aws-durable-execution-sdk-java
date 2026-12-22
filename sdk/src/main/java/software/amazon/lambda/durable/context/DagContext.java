@@ -139,15 +139,12 @@ public final class DagContext {
      *
      * <p>The search uses an explicit stack. A recursive search would overflow the thread stack on a long, valid chain,
      * because registration sets no limit on the chain length. A task is {@code VISITING} while it is on the stack and
-     * {@code DONE} after all of its dependencies are checked. A dependency that is already {@code DONE} is skipped, so
-     * each task is expanded once.
+     * {@code DONE} after all of its dependencies are checked. A dependency that is already {@code DONE} is not expanded
+     * again, so the search stays linear in the number of tasks and dependencies.
      */
     void validateAcyclic() {
         var state = new IdentityHashMap<TaskHandle<?>, Boolean>();
         for (var root : tasks.values()) {
-            if (state.containsKey(root)) {
-                continue;
-            }
             var stack = new ArrayDeque<Frame>();
             state.put(root, Boolean.FALSE);
             stack.push(new Frame(root));

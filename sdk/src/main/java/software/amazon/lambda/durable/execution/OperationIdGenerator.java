@@ -52,16 +52,6 @@ public class OperationIdGenerator {
     }
 
     /**
-     * Returns the next logical operation ID before hashing. Increments an internal counter and concatenates it with the
-     * logical context ID prefix ({@code logicalContextId + "-" + counter}). For root contexts the prefix is empty.
-     *
-     * @return the un-hashed logical operation ID
-     */
-    public String nextLogicalOperationId() {
-        return logicalOperationIdPrefix + nextCounter();
-    }
-
-    /**
      * Returns the next native operation ID. Increments an internal counter, concatenates it with the hashed context ID
      * prefix, and SHA-256 hashes the result. This keeps the existing operation IDs for native operations.
      *
