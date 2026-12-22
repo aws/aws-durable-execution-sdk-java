@@ -17,6 +17,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.Logger;
 import software.amazon.lambda.durable.config.MapConfig;
 import software.amazon.lambda.durable.config.NestingType;
@@ -304,8 +305,9 @@ class ReplayModeAfterSuspensionTest {
     }
 
     /** Every pool thread starts with the context of the finished retry block, as a reused thread can. */
-    @Test
-    void coordinatorOnReusedThread_doesNotTakeUnrelatedContextOutOfReplay() {
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void coordinatorOnReusedThread_doesNotTakeUnrelatedContextOutOfReplay(boolean useMap) {
         var retryContext = new AtomicReference<DurableContext>();
         var pool = new ThreadPoolExecutor(0, 16, 1, TimeUnit.SECONDS, new SynchronousQueue<>()) {
             @Override
@@ -320,10 +322,20 @@ class ReplayModeAfterSuspensionTest {
                         retryContext.set(c);
                         return c.step("work", String.class, s -> "v");
                     });
-                    ctx.map("items", List.of("a"), String.class, (item, index, itemCtx) -> {
-                        itemCtx.wait("pause", Duration.ofSeconds(1));
-                        return item;
-                    });
+                    if (useMap) {
+                        ctx.map("items", List.of("a"), String.class, (item, index, itemCtx) -> {
+                            itemCtx.wait("pause", Duration.ofSeconds(1));
+                            return item;
+                        });
+                    } else {
+                        var parallel = ctx.parallel("items");
+                        try (parallel) {
+                            parallel.branch("a", String.class, branchCtx -> {
+                                branchCtx.wait("pause", Duration.ofSeconds(1));
+                                return "a";
+                            });
+                        }
+                    }
                     return value;
                 },
                 DurableConfig.builder().withExecutorService(pool).build());

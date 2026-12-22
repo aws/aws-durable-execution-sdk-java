@@ -230,9 +230,8 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     public T get() {
         var op = waitForOperationCompletion();
         // A virtual context has no record and runs again in every invocation, so its result is new only if its body did
-        // something new. Any other child is new if its completion was recorded during this invocation. A branch that
-        // its
-        // finished parallel or map left behind is never recorded as completed.
+        // something new. Any other child is new if its completion was recorded during this invocation. A branch left
+        // behind by a finished parallel or map is never recorded as completed.
         var resultIsNew = isVirtual
                 ? executedChildContext != null && executedChildContext.hasNewWork()
                 : isTerminalStatus(op.status()) && !executionManager.wasCompletedAtInvocationStart(getOperationId());
