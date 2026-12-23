@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.lambda.model.OperationAction;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CompletionConfig;
 import software.amazon.lambda.durable.config.MapConfig;
 import software.amazon.lambda.durable.context.DurableContextImpl;
@@ -93,6 +94,7 @@ public class MapOperation<I, O> extends ConcurrencyOperation<MapResult<O>> {
                 operationIdentifier.operationId());
     }
 
+    @Experimental
     public MapOperation(
             OperationIdentifier operationIdentifier,
             List<I> items,

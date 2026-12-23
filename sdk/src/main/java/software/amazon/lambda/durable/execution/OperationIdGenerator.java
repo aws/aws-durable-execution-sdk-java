@@ -7,6 +7,7 @@ import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 import java.util.concurrent.atomic.AtomicInteger;
+import software.amazon.lambda.durable.annotations.Experimental;
 
 /** Generates operation IDs for the durable operations. */
 public class OperationIdGenerator {
@@ -25,6 +26,7 @@ public class OperationIdGenerator {
      * @param contextId the hashed operation ID of the context, or null for the root context
      * @param logicalContextId the un-hashed logical ID of the context, or null for the root context
      */
+    @Experimental
     public OperationIdGenerator(String contextId, String logicalContextId) {
         this.operationCounter = new AtomicInteger(0);
         this.operationIdPrefix = toPrefix(contextId);
@@ -62,6 +64,7 @@ public class OperationIdGenerator {
     }
 
     /** Returns the next native operation ID and its matching logical ID from one counter value. */
+    @Experimental
     public OperationIds nextOperationIds() {
         var counter = nextCounter();
         return new OperationIds(hashOperationId(operationIdPrefix + counter), logicalOperationIdPrefix + counter);
@@ -72,5 +75,6 @@ public class OperationIdGenerator {
     }
 
     /** The native and logical operation IDs produced from the same counter value. */
+    @Experimental
     public record OperationIds(String operationId, String logicalOperationId) {}
 }

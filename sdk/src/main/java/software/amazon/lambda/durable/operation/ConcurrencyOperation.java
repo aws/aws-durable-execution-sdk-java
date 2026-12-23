@@ -20,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CompletionConfig;
 import software.amazon.lambda.durable.config.NestingType;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
@@ -86,7 +87,8 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
     // added by the context thread and read by the coordinator and result aggregation
     private final List<ChildContextOperation<?>> branches = Collections.synchronizedList(new ArrayList<>());
 
-    // Logical, un-hashed item IDs keyed by native item ID. enqueueItem fills it before it calls createItem.
+    // Logical, un-hashed item IDs keyed by native item ID. enqueueItem adds the entry before it calls createItem and
+    // removes it after createItem returns.
     private final Map<String, String> logicalItemIds = new ConcurrentHashMap<>();
 
     // produced by the context thread and consumed by the coordinator
@@ -121,6 +123,7 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
                 operationIdentifier.operationId());
     }
 
+    @Experimental
     protected ConcurrencyOperation(
             OperationIdentifier operationIdentifier,
             TypeToken<T> resultTypeToken,
@@ -196,7 +199,13 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
             boolean skipped) {
         var operationIds = this.operationIdGenerator.nextOperationIds();
         logicalItemIds.put(operationIds.operationId(), operationIds.logicalOperationId());
-        var childOp = createItem(operationIds.operationId(), name, function, resultType, serDes, branchSubType);
+        ChildContextOperation<R> childOp;
+        try {
+            childOp = createItem(operationIds.operationId(), name, function, resultType, serDes, branchSubType);
+        } finally {
+            // createItem has read the logical ID; native map and parallel keep no entry per item
+            logicalItemIds.remove(operationIds.operationId());
+        }
         branches.add(childOp);
         if (!skipped) {
             logger.debug("Item enqueued {}", name);

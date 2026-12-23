@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
@@ -19,12 +20,15 @@ import software.amazon.lambda.durable.DurableConfig;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
+import software.amazon.lambda.durable.config.StepConfig;
 import software.amazon.lambda.durable.execution.ExecutionManager;
 import software.amazon.lambda.durable.execution.OperationIdGenerator;
 import software.amazon.lambda.durable.execution.ThreadContext;
 import software.amazon.lambda.durable.execution.ThreadType;
 import software.amazon.lambda.durable.model.DurableExecutionInput;
 import software.amazon.lambda.durable.model.ExecutionStatus;
+import software.amazon.lambda.durable.serde.JacksonSerDes;
+import software.amazon.lambda.durable.serde.SerDes;
 import software.amazon.lambda.durable.testing.LocalDurableTestRunner;
 import software.amazon.lambda.durable.testing.local.LocalMemoryExecutionClient;
 
@@ -131,9 +135,48 @@ class DagLogicalIdIntegrationTest {
         assertTaskId("1-1-1-DAG_NODE_T_a", handle);
     }
 
+    /** Counts serialize calls, so a test can see that the step used this SerDes from its {@link StepConfig}. */
+    private static final class CountingSerDes implements SerDes {
+        private final SerDes delegate = new JacksonSerDes();
+        private final AtomicInteger serializeCalls = new AtomicInteger();
+
+        @Override
+        public String serialize(Object value) {
+            serializeCalls.incrementAndGet();
+            return delegate.serialize(value);
+        }
+
+        @Override
+        public <T> T deserialize(String data, TypeToken<T> typeToken) {
+            return delegate.deserialize(data, typeToken);
+        }
+    }
+
     @Test
-    void taskStartHashesTheLogicalIdExactlyOnce() {
-        var handle = firstRootDagHandle();
+    void taskStartPassesDepsAndConfigAndHashesTheLogicalIdOnce() {
+        var serDes = new CountingSerDes();
+        var source = new AtomicReference<TaskHandle<String>>();
+        var reader = new AtomicReference<TaskHandle<String>>();
+        var runner = LocalDurableTestRunner.create(String.class, (input, context) -> {
+            try {
+                ((DurableContextImpl) context).dag("my-dag", d -> {
+                    source.set(d.step("a", String.class, (deps, ctx) -> "unused"));
+                    reader.set(d.step(
+                                    "b",
+                                    String.class,
+                                    (deps, ctx) ->
+                                            "got-" + deps.get(source.get()).orElse("none"),
+                                    StepConfig.builder().serDes(serDes).build())
+                            .reads(source.get()));
+                });
+            } catch (UnsupportedOperationException expected) {
+                // A valid DAG fails as not implemented after registration.
+            }
+            return "done";
+        });
+        assertEquals(ExecutionStatus.SUCCEEDED, runner.run("x").getStatus());
+        var handle = reader.get();
+
         var client = new LocalMemoryExecutionClient();
         var config = DurableConfig.builder().withDurableExecutionClient(client).build();
         var manager = new ExecutionManager(
@@ -148,11 +191,15 @@ class DagLogicalIdIntegrationTest {
         var context = DurableContextImpl.createRootContext(manager, config, null);
         manager.registerActiveThread(null);
         manager.setCurrentThreadContext(new ThreadContext(null, ThreadType.CONTEXT));
+        int callsBeforeStart = serDes.serializeCalls.get();
 
-        var result = handle.start(context, new Deps(Map.of())).get();
+        var result = handle.start(context, new Deps(Map.of(source.get(), "dep-value")))
+                .get();
 
-        assertEquals("v", result);
+        assertEquals("got-dep-value", result, "the step must receive the resolved deps");
+        assertTrue(serDes.serializeCalls.get() > callsBeforeStart, "the step must use the SerDes from its StepConfig");
         var operationIds = client.getAllOperations().stream().map(Operation::id).collect(Collectors.toSet());
+        assertEquals("1-DAG_NODE_T_b", handle.taskId());
         assertTrue(operationIds.contains(handle.operationId()));
         assertFalse(
                 operationIds.contains(OperationIdGenerator.hashOperationId(handle.operationId())),

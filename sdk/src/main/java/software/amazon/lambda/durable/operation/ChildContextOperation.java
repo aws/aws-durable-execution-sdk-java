@@ -18,6 +18,7 @@ import software.amazon.awssdk.services.lambda.model.OperationType;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.CallbackFailedException;
@@ -79,6 +80,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     }
 
     // child context with the logical, pre-hash ID of its context operation
+    @Experimental
     public ChildContextOperation(
             OperationIdentifier operationIdentifier,
             Function<DurableContext, T> function,
