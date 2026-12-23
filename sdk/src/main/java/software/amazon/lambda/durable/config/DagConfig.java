@@ -8,7 +8,7 @@ import software.amazon.lambda.durable.annotations.Experimental;
 /**
  * Configuration for a DAG.
  *
- * <p>The configuration sets the concurrency limit and the default nesting of map and parallel tasks.
+ * <p>The configuration sets the concurrency limit and the default nesting of map tasks.
  */
 @Experimental
 public class DagConfig {
@@ -28,7 +28,7 @@ public class DagConfig {
         return maxConcurrency;
     }
 
-    /** Returns the default nesting for map and parallel tasks. Defaults to {@link NestingType#NESTED}. */
+    /** Returns the default nesting for map tasks. Defaults to {@link NestingType#NESTED}. */
     @Experimental
     public NestingType nesting() {
         return nesting;
@@ -70,7 +70,7 @@ public class DagConfig {
         }
 
         /**
-         * Sets the default nesting for map and parallel tasks.
+         * Sets the default nesting for map tasks.
          *
          * @param nesting the nesting type, or null for {@link NestingType#NESTED}
          * @return this builder

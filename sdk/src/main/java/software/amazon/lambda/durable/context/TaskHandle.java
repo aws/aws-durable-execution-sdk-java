@@ -14,6 +14,9 @@ import software.amazon.lambda.durable.execution.OperationIdGenerator;
 /**
  * A task of a DAG. The chainable methods add dependencies and settings while the DAG registers its tasks.
  *
+ * <p>{@link #after}, {@link #reads} and {@link #runIf} called after registration closes throw
+ * {@link software.amazon.lambda.durable.exception.DagRegistrationClosedException}.
+ *
  * @param <T> the task result type
  */
 @Experimental
@@ -49,7 +52,15 @@ public class TaskHandle<T> {
         return this;
     }
 
-    /** Sets the predicate that decides whether the task runs. */
+    /**
+     * Sets the predicate that decides whether the task runs.
+     *
+     * <p>The predicate must be synchronous and deterministic. The scheduler evaluates it again on each invocation until
+     * the DAG checkpoint exists.
+     *
+     * @param predicate the predicate, receiving the resolved dependencies
+     * @return this handle
+     */
     @Experimental
     public TaskHandle<T> runIf(Predicate<Deps> predicate) {
         owner.checkOpenAndOwned();

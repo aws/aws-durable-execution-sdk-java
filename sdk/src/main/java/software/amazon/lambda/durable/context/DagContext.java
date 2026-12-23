@@ -28,8 +28,11 @@ import software.amazon.lambda.durable.model.OperationSubType;
  * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
  * receives. An operation on an outer context is a developer error. The SDK does not check it.
  *
- * <p>Do not keep the DAG context after {@code register} returns. A task method called after that throws
- * {@link DagRegistrationClosedException}.
+ * <p>Do not keep the DAG context or a task handle for registration after {@code register} returns. A task method or a
+ * chainable handle method called after that throws {@link DagRegistrationClosedException}.
+ *
+ * <p>A task name has only {@code A-Z}, {@code a-z}, {@code 0-9} and {@code _}. Map a name built from an ID such as a
+ * UUID or an ARN to those characters, and make sure two IDs do not map to one name.
  *
  * <p>Do not catch errors from DAG task methods inside {@code register}. A caught registration error leaves the DAG in a
  * state the SDK does not check.

@@ -754,11 +754,16 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
      * receives. An operation on an outer context is a developer error. The SDK does not check it.
      *
-     * <p>Do not keep the DAG context after {@code register} returns. A task method called after that throws
-     * {@link DagRegistrationClosedException}.
+     * <p>Do not keep the DAG context or a task handle for registration after {@code register} returns. A task method or
+     * a chainable handle method called after that throws {@link DagRegistrationClosedException}.
      *
      * <p>Do not catch errors from DAG task methods inside {@code register}. A caught registration error leaves the DAG
      * in a state the SDK does not check.
+     *
+     * <p>An exception that {@code register} throws reaches the caller as it does from {@code runInChildContext}: the
+     * SDK rethrows the original exception when it can rebuild it, and otherwise throws
+     * {@link software.amazon.lambda.durable.exception.ChildContextFailedException}. A DAG registration error keeps its
+     * own type.
      *
      * @param name the DAG name
      * @param register the registration callback
@@ -776,11 +781,16 @@ public class DurableContextImpl extends BaseContextImpl implements DurableContex
      * <p>Inside {@code register} and inside a task, use only the DAG context {@code d} and the context that the task
      * receives. An operation on an outer context is a developer error. The SDK does not check it.
      *
-     * <p>Do not keep the DAG context after {@code register} returns. A task method called after that throws
-     * {@link DagRegistrationClosedException}.
+     * <p>Do not keep the DAG context or a task handle for registration after {@code register} returns. A task method or
+     * a chainable handle method called after that throws {@link DagRegistrationClosedException}.
      *
      * <p>Do not catch errors from DAG task methods inside {@code register}. A caught registration error leaves the DAG
      * in a state the SDK does not check.
+     *
+     * <p>An exception that {@code register} throws reaches the caller as it does from {@code runInChildContext}: the
+     * SDK rethrows the original exception when it can rebuild it, and otherwise throws
+     * {@link software.amazon.lambda.durable.exception.ChildContextFailedException}. A DAG registration error keeps its
+     * own type.
      *
      * @param name the DAG name
      * @param register the registration callback
