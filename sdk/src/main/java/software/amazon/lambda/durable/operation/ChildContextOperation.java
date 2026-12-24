@@ -18,12 +18,14 @@ import software.amazon.awssdk.services.lambda.model.OperationType;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.CallbackFailedException;
 import software.amazon.lambda.durable.exception.CallbackSubmitterException;
 import software.amazon.lambda.durable.exception.CallbackTimeoutException;
 import software.amazon.lambda.durable.exception.ChildContextFailedException;
+import software.amazon.lambda.durable.exception.DagException;
 import software.amazon.lambda.durable.exception.DurableOperationException;
 import software.amazon.lambda.durable.exception.MapIterationFailedException;
 import software.amazon.lambda.durable.exception.ParallelBranchFailedException;
@@ -54,6 +56,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     private final Function<DurableContext, T> function;
     private final AtomicBoolean replayChildren = new AtomicBoolean(false);
     private final AtomicReference<DeserializedOperationResult<T>> cachedOperationResult = new AtomicReference<>(null);
+    private final String logicalContextId;
 
     // child context for RunInChildContext
     public ChildContextOperation(
@@ -62,7 +65,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             TypeToken<T> resultTypeToken,
             RunInChildContextConfig config,
             DurableContextImpl durableContext) {
-        this(operationIdentifier, function, resultTypeToken, config, durableContext, null);
+        this(operationIdentifier, function, resultTypeToken, config, durableContext, null, null);
     }
 
     // child context for a ConcurrencyOperation branch
@@ -73,6 +76,19 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             RunInChildContextConfig config,
             DurableContextImpl durableContext,
             ConcurrencyOperation<?> parentOperation) {
+        this(operationIdentifier, function, resultTypeToken, config, durableContext, parentOperation, null);
+    }
+
+    // child context with the logical, pre-hash ID of its context operation
+    @Experimental
+    public ChildContextOperation(
+            OperationIdentifier operationIdentifier,
+            Function<DurableContext, T> function,
+            TypeToken<T> resultTypeToken,
+            RunInChildContextConfig config,
+            DurableContextImpl durableContext,
+            ConcurrencyOperation<?> parentOperation,
+            String logicalContextId) {
         super(
                 operationIdentifier,
                 resultTypeToken,
@@ -81,6 +97,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
                 parentOperation,
                 config.isVirtual());
         this.function = function;
+        this.logicalContextId = logicalContextId;
     }
 
     /** Starts the operation. */
@@ -131,7 +148,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             // When this child is part of a ConcurrencyOperation (parentOperation != null),
             // we notify the parent BEFORE closing the child context. This ensures the parent
             // can trigger the next queued branch while the current child context is still valid.
-            var childContext = getContext().createChildContext(contextId, getName(), isVirtual);
+            var childContext = getContext().createChildContext(contextId, logicalContextId, getName(), isVirtual);
             DurableContextImpl.setCurrentContext(childContext);
             try (var ignored = DurableLogger.attachContext()) {
                 try {
@@ -258,6 +275,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             case MAP_ITERATION -> new MapIterationFailedException(op);
             case PARALLEL_BRANCH -> new ParallelBranchFailedException(op);
             case RUN_IN_CHILD_CONTEXT, WITH_RETRY -> new ChildContextFailedException(op);
+            case DAG -> DagException.reconstruct(op, errorObject);
 
             // the following subtypes should not be able to reach here
             case PARALLEL, MAP, WAIT_FOR_CONDITION, STEP, WAIT, CALLBACK, CHAINED_INVOKE ->

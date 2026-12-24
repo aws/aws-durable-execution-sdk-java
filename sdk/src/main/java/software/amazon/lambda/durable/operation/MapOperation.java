@@ -19,6 +19,7 @@ import software.amazon.awssdk.services.lambda.model.OperationAction;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CompletionConfig;
 import software.amazon.lambda.durable.config.MapConfig;
 import software.amazon.lambda.durable.context.DurableContextImpl;
@@ -70,7 +71,8 @@ public class MapOperation<I, O> extends ConcurrencyOperation<MapResult<O>> {
                 itemResultType,
                 config,
                 resolveIterationNames(operationIdentifier.name(), items, config),
-                durableContext);
+                durableContext,
+                operationIdentifier.operationId());
     }
 
     public MapOperation(
@@ -81,6 +83,27 @@ public class MapOperation<I, O> extends ConcurrencyOperation<MapResult<O>> {
             MapConfig config,
             List<String> iterationNames,
             DurableContextImpl durableContext) {
+        this(
+                operationIdentifier,
+                items,
+                function,
+                itemResultType,
+                config,
+                iterationNames,
+                durableContext,
+                operationIdentifier.operationId());
+    }
+
+    @Experimental
+    public MapOperation(
+            OperationIdentifier operationIdentifier,
+            List<I> items,
+            DurableContext.MapFunction<I, O> function,
+            TypeToken<O> itemResultType,
+            MapConfig config,
+            List<String> iterationNames,
+            DurableContextImpl durableContext,
+            String logicalOperationId) {
         super(
                 operationIdentifier,
                 mapResultType(itemResultType),
@@ -88,7 +111,8 @@ public class MapOperation<I, O> extends ConcurrencyOperation<MapResult<O>> {
                 durableContext,
                 config.maxConcurrency(),
                 config.completionConfig().completionDecisionFunction(),
-                config.nestingType());
+                config.nestingType(),
+                logicalOperationId);
         if (!config.completionConfig().hasCustomShouldComplete()
                 && config.completionConfig().minSuccessful() != null
                 && config.completionConfig().minSuccessful() > items.size()) {

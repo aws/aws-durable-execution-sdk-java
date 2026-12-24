@@ -73,7 +73,7 @@ class ConcurrencyOperationTest {
                 .thenReturn(DurableConfig.builder()
                         .withExecutorService(Executors.newCachedThreadPool())
                         .build());
-        when(durableContext.createChildContext(anyString(), anyString(), anyBoolean()))
+        when(durableContext.createChildContext(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(childContext);
         when(executionManager.getCurrentThreadContext()).thenReturn(new ThreadContext("Root", ThreadType.CONTEXT));
         // All child operations are NOT in replay
@@ -351,6 +351,69 @@ class ConcurrencyOperationTest {
         op.suspend();
 
         assertTrue(op.awaitCoordinatorStopped());
+    }
+
+    @Test
+    void enqueueItemRemovesTheLogicalItemIdAfterCreateItem() {
+        var op = new QueueTestConcurrencyOperation(
+                OperationIdentifier.of(OPERATION_ID, "test-concurrency", OperationSubType.PARALLEL),
+                durableContext,
+                childContext,
+                new AtomicInteger(),
+                new AtomicInteger(),
+                new CopyOnWriteArrayList<>());
+
+        op.enqueueItem(
+                "branch-1",
+                ctx -> "result-1",
+                TypeToken.get(String.class),
+                SER_DES,
+                OperationSubType.PARALLEL_BRANCH,
+                false);
+        op.enqueueItem(
+                "branch-2",
+                ctx -> "result-2",
+                TypeToken.get(String.class),
+                SER_DES,
+                OperationSubType.PARALLEL_BRANCH,
+                false);
+
+        assertEquals(0, op.logicalItemIdCount());
+    }
+
+    @Test
+    void enqueueItemRemovesTheLogicalItemIdWhenCreateItemThrows() {
+        var op =
+                new QueueTestConcurrencyOperation(
+                        OperationIdentifier.of(OPERATION_ID, "test-concurrency", OperationSubType.PARALLEL),
+                        durableContext,
+                        childContext,
+                        new AtomicInteger(),
+                        new AtomicInteger(),
+                        new CopyOnWriteArrayList<>()) {
+                    @Override
+                    protected <R> ChildContextOperation<R> createItem(
+                            String operationId,
+                            String name,
+                            Function<DurableContext, R> function,
+                            TypeToken<R> resultType,
+                            SerDes serDes,
+                            OperationSubType branchSubType) {
+                        throw new IllegalStateException("createItem failed");
+                    }
+                };
+
+        assertThrows(
+                IllegalStateException.class,
+                () -> op.enqueueItem(
+                        "branch-1",
+                        ctx -> "result-1",
+                        TypeToken.get(String.class),
+                        SER_DES,
+                        OperationSubType.PARALLEL_BRANCH,
+                        false));
+
+        assertEquals(0, op.logicalItemIdCount());
     }
 
     // ===== Test subclass =====

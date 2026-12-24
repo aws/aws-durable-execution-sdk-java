@@ -6,10 +6,12 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Queue;
 import java.util.Set;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -18,6 +20,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CompletionConfig;
 import software.amazon.lambda.durable.config.NestingType;
 import software.amazon.lambda.durable.config.RunInChildContextConfig;
@@ -84,6 +87,10 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
     // added by the context thread and read by the coordinator and result aggregation
     private final List<ChildContextOperation<?>> branches = Collections.synchronizedList(new ArrayList<>());
 
+    // Logical, un-hashed item IDs keyed by native item ID. enqueueItem adds the entry before it calls createItem and
+    // removes it after createItem returns.
+    private final Map<String, String> logicalItemIds = new ConcurrentHashMap<>();
+
     // produced by the context thread and consumed by the coordinator
     private final Queue<ChildContextOperation<?>> pendingQueue = new ConcurrentLinkedQueue<>();
 
@@ -105,12 +112,33 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
             int maxConcurrency,
             Function<CompletionConfig.CompletionStatus, CompletionConfig.CompletionDecision> shouldComplete,
             NestingType nestingType) {
+        this(
+                operationIdentifier,
+                resultTypeToken,
+                resultSerDes,
+                durableContext,
+                maxConcurrency,
+                shouldComplete,
+                nestingType,
+                operationIdentifier.operationId());
+    }
+
+    @Experimental
+    protected ConcurrencyOperation(
+            OperationIdentifier operationIdentifier,
+            TypeToken<T> resultTypeToken,
+            SerDes resultSerDes,
+            DurableContextImpl durableContext,
+            int maxConcurrency,
+            Function<CompletionConfig.CompletionStatus, CompletionConfig.CompletionDecision> shouldComplete,
+            NestingType nestingType,
+            String logicalOperationId) {
         super(operationIdentifier, resultTypeToken, resultSerDes, durableContext);
         this.maxConcurrency = maxConcurrency;
         this.shouldComplete = Objects.requireNonNull(shouldComplete, "shouldComplete cannot be null");
-        this.operationIdGenerator = new OperationIdGenerator(getOperationId());
+        this.operationIdGenerator = new OperationIdGenerator(getOperationId(), logicalOperationId);
         // root context of the concurrency operation is always non-virtual
-        this.rootContext = durableContext.createChildContext(getOperationId(), getName(), false);
+        this.rootContext = durableContext.createChildContext(getOperationId(), logicalOperationId, getName(), false);
         this.nestingType = nestingType;
         completionFuture.whenComplete((ignored, failure) -> {
             if (failure != null) {
@@ -148,7 +176,8 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
                         .isVirtual(nestingType == NestingType.FLAT)
                         .build(),
                 rootContext,
-                this);
+                this,
+                logicalItemIds.get(operationId));
     }
 
     /** Called when the concurrency operation completes. Subclasses define checkpointing behavior. */
@@ -168,8 +197,15 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
             SerDes serDes,
             OperationSubType branchSubType,
             boolean skipped) {
-        var operationId = this.operationIdGenerator.nextOperationId();
-        var childOp = createItem(operationId, name, function, resultType, serDes, branchSubType);
+        var operationIds = this.operationIdGenerator.nextOperationIds();
+        logicalItemIds.put(operationIds.operationId(), operationIds.logicalOperationId());
+        ChildContextOperation<R> childOp;
+        try {
+            childOp = createItem(operationIds.operationId(), name, function, resultType, serDes, branchSubType);
+        } finally {
+            // createItem has read the logical ID; native map and parallel keep no entry per item
+            logicalItemIds.remove(operationIds.operationId());
+        }
         branches.add(childOp);
         if (!skipped) {
             logger.debug("Item enqueued {}", name);
@@ -361,5 +397,10 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
 
     protected List<ChildContextOperation<?>> getBranches() {
         return branches;
+    }
+
+    // for tests: the number of logical item IDs that enqueueItem has not removed
+    int logicalItemIdCount() {
+        return logicalItemIds.size();
     }
 }

@@ -13,6 +13,7 @@ import software.amazon.lambda.durable.DurableContext;
 import software.amazon.lambda.durable.DurableFuture;
 import software.amazon.lambda.durable.ParallelDurableFuture;
 import software.amazon.lambda.durable.TypeToken;
+import software.amazon.lambda.durable.annotations.Experimental;
 import software.amazon.lambda.durable.config.CompletionConfig;
 import software.amazon.lambda.durable.config.ParallelBranchConfig;
 import software.amazon.lambda.durable.config.ParallelConfig;
@@ -55,6 +56,16 @@ public class ParallelOperation extends ConcurrencyOperation<ParallelResult> impl
             SerDes resultSerDes,
             DurableContextImpl durableContext,
             ParallelConfig config) {
+        this(operationIdentifier, resultSerDes, durableContext, config, operationIdentifier.operationId());
+    }
+
+    @Experimental
+    public ParallelOperation(
+            OperationIdentifier operationIdentifier,
+            SerDes resultSerDes,
+            DurableContextImpl durableContext,
+            ParallelConfig config,
+            String logicalOperationId) {
         super(
                 operationIdentifier,
                 TypeToken.get(ParallelResult.class),
@@ -62,7 +73,8 @@ public class ParallelOperation extends ConcurrencyOperation<ParallelResult> impl
                 durableContext,
                 config.maxConcurrency(),
                 config.completionConfig().completionDecisionFunction(),
-                config.nestingType());
+                config.nestingType(),
+                logicalOperationId);
     }
 
     @Override

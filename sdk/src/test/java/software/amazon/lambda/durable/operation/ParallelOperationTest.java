@@ -82,7 +82,7 @@ class ParallelOperationTest {
                 .thenReturn(DurableConfig.builder()
                         .withExecutorService(Executors.newCachedThreadPool())
                         .build());
-        when(durableContext.createChildContext(anyString(), anyString(), anyBoolean()))
+        when(durableContext.createChildContext(anyString(), anyString(), anyString(), anyBoolean()))
                 .thenReturn(childContext);
         when(childContext.createChildContext(anyString(), anyString(), anyBoolean()))
                 .thenReturn(childContext);
