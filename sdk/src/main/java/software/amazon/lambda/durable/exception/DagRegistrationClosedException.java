@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 package software.amazon.lambda.durable.exception;
 
+import software.amazon.awssdk.services.lambda.model.ErrorObject;
 import software.amazon.awssdk.services.lambda.model.Operation;
 import software.amazon.lambda.durable.annotations.Experimental;
 
@@ -10,5 +11,9 @@ import software.amazon.lambda.durable.annotations.Experimental;
 public class DagRegistrationClosedException extends DagException {
     public DagRegistrationClosedException(Operation operation, String message) {
         super(operation, DagRegistrationClosedException.class.getName(), message);
+    }
+
+    DagRegistrationClosedException(Operation operation, ErrorObject errorObject) {
+        super(operation, errorObject);
     }
 }

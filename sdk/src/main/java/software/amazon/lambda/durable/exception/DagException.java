@@ -5,6 +5,7 @@ package software.amazon.lambda.durable.exception;
 import software.amazon.awssdk.services.lambda.model.ErrorObject;
 import software.amazon.awssdk.services.lambda.model.Operation;
 import software.amazon.lambda.durable.annotations.Experimental;
+import software.amazon.lambda.durable.util.ExceptionHelper;
 
 /**
  * Base class of the errors that a DAG raises during registration.
@@ -17,8 +18,16 @@ public abstract class DagException extends DurableOperationException {
     DagException(Operation operation, String errorType, String message) {
         super(
                 operation,
-                ErrorObject.builder().errorType(errorType).errorMessage(message).build(),
+                ErrorObject.builder()
+                        .errorType(errorType)
+                        .errorMessage(message)
+                        .stackTrace(ExceptionHelper.serializeStackTrace(new Throwable().getStackTrace()))
+                        .build(),
                 message);
+    }
+
+    DagException(Operation operation, ErrorObject errorObject) {
+        super(operation, errorObject);
     }
 
     /**
@@ -31,17 +40,16 @@ public abstract class DagException extends DurableOperationException {
     @Experimental
     public static DurableOperationException reconstruct(Operation operation, ErrorObject errorObject) {
         var type = errorObject != null ? errorObject.errorType() : null;
-        var message = errorObject != null ? errorObject.errorMessage() : null;
         if (DagInvalidTaskNameException.class.getName().equals(type)) {
-            return new DagInvalidTaskNameException(operation, message);
+            return new DagInvalidTaskNameException(operation, errorObject);
         } else if (DagDuplicateTaskException.class.getName().equals(type)) {
-            return new DagDuplicateTaskException(operation, message);
+            return new DagDuplicateTaskException(operation, errorObject);
         } else if (DagForeignDependencyException.class.getName().equals(type)) {
-            return new DagForeignDependencyException(operation, message);
+            return new DagForeignDependencyException(operation, errorObject);
         } else if (DagCycleException.class.getName().equals(type)) {
-            return new DagCycleException(operation, message);
+            return new DagCycleException(operation, errorObject);
         } else if (DagRegistrationClosedException.class.getName().equals(type)) {
-            return new DagRegistrationClosedException(operation, message);
+            return new DagRegistrationClosedException(operation, errorObject);
         }
         return new ChildContextFailedException(operation);
     }

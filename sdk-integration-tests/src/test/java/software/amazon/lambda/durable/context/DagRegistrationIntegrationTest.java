@@ -3,6 +3,7 @@
 package software.amazon.lambda.durable.context;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
@@ -13,6 +14,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
+import software.amazon.awssdk.services.lambda.model.ErrorObject;
 import software.amazon.lambda.durable.exception.DagCycleException;
 import software.amazon.lambda.durable.exception.DagDuplicateTaskException;
 import software.amazon.lambda.durable.exception.DagForeignDependencyException;
@@ -48,6 +50,12 @@ class DagRegistrationIntegrationTest {
         }
     }
 
+    private static void assertRegistrationTrace(ErrorObject error) {
+        assertFalse(error.stackTrace().isEmpty(), "the error keeps its stack trace");
+        // The trace comes from the point where registration failed, not from the point where the SDK rebuilt the error.
+        assertTrue(error.stackTrace().stream().noneMatch(frame -> frame.contains("|reconstruct|")));
+    }
+
     private static final AtomicReference<TaskHandle<String>> OTHER = new AtomicReference<>();
 
     @ParameterizedTest
@@ -76,11 +84,13 @@ class DagRegistrationIntegrationTest {
         var live = runner.run("x");
         assertEquals(ExecutionStatus.FAILED, live.getStatus());
         assertEquals(error.getName(), live.getError().orElseThrow().errorType());
+        assertRegistrationTrace(live.getError().orElseThrow());
         assertEquals(1, registrations.get());
 
         var replay = runner.run("x");
         assertEquals(ExecutionStatus.FAILED, replay.getStatus());
         assertEquals(error.getName(), replay.getError().orElseThrow().errorType());
+        assertRegistrationTrace(replay.getError().orElseThrow());
         assertEquals(1, registrations.get(), "a checkpointed DAG failure replays without running register");
     }
 
