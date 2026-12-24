@@ -398,4 +398,9 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
     protected List<ChildContextOperation<?>> getBranches() {
         return branches;
     }
+
+    // for tests: the number of logical item IDs that enqueueItem has not removed
+    int logicalItemIdCount() {
+        return logicalItemIds.size();
+    }
 }

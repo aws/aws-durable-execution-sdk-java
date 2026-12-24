@@ -56,7 +56,7 @@ public class TaskHandle<T> {
      * Sets the predicate that decides whether the task runs.
      *
      * <p>The predicate must be synchronous and deterministic. The scheduler evaluates it again on each invocation until
-     * the DAG checkpoint exists.
+     * the DAG checkpoint exists. The predicate code must stay the same across the invocations of one execution.
      *
      * @param predicate the predicate, receiving the resolved dependencies
      * @return this handle
