@@ -527,6 +527,7 @@ public final class InvocationOtelPlugin implements DurableExecutionPlugin {
     public void onOperationEnd(OperationEndInfo info) {
         if (disabled()) return;
         if (info.id() == null) return;
+        if (OtelPluginSupport.shouldIgnoreReplayEnd(info)) return;
 
         var span = operationSpans.remove(info.id());
 

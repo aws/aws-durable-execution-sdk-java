@@ -644,6 +644,12 @@ The plugin's spans do not appear as nested subsegments of the Lambda platform se
 
 The Workflow span joins the execution trace by parenting onto the execution ancestor: the propagated remote server span when one is valid, otherwise a synthetic execution root. Either way it shares the execution trace ID and keeps its stable, ARN-derived span ID.
 
+### Replay Span Suppression and Best-Effort Delivery
+
+When an invocation fails after a `STEP` has already reached a terminal checkpoint (`SUCCEEDED` or `FAILED`), the retry input can still include that step in `UpdatedOperationIds` (which tracks changes since the previous successful invocation). Both OTel views suppress re-exporting SDK-generated operation and attempt spans for already-terminal `STEP` replays while preserving spans for steps that execute or finish in the current invocation and for operations (`WAIT`, `CALLBACK`, `CHAINED_INVOKE`) that complete while the execution is suspended.
+
+Span delivery remains best-effort: if an invocation crashes after persisting a step's terminal checkpoint but before the OTel exporter flushes its span, that span is not reconstructed on retry. The plugin does not guarantee exactly-once end-to-end telemetry delivery.
+
 ## Verification
 
 After deploying your function with the plugin configured:
