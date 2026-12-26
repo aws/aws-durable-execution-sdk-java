@@ -7,8 +7,10 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verifyNoInteractions;
 
 import io.opentelemetry.api.GlobalOpenTelemetry;
+import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.SdkTracerProvider;
 import io.opentelemetry.sdk.trace.SdkTracerProviderBuilder;
+import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
 import java.time.Instant;
 import java.util.List;
 import java.util.ServiceLoader;
@@ -20,12 +22,18 @@ import org.junit.jupiter.params.provider.EnumSource;
 import software.amazon.lambda.durable.DurableConfig;
 import software.amazon.lambda.durable.plugin.DurableExecutionPluginFactory;
 import software.amazon.lambda.durable.plugin.DurableExecutionPluginProvider;
+import software.amazon.lambda.durable.plugin.InvocationEndInfo;
 import software.amazon.lambda.durable.plugin.InvocationInfo;
+import software.amazon.lambda.durable.plugin.InvocationStatus;
+import software.amazon.lambda.durable.plugin.OperationEndInfo;
 
 class OtelPluginTest {
     @AfterEach
     void resetGlobal() {
         GlobalOpenTelemetry.resetForTest();
+        DeterministicIdGenerator.clearSharedStateForTest();
+        DurableSamplingDecision.clearSharedStateForTest();
+        OtelPluginAutoConfigurationState.resetInstalledForTest();
     }
 
     @Test
@@ -134,6 +142,59 @@ class OtelPluginTest {
                         .build());
         assertTrue(error.getMessage().contains("otel (ExecutionOtelPlugin)"), error.getMessage());
         assertTrue(error.getMessage().contains("otel-execution (ExecutionOtelPlugin)"), error.getMessage());
+    }
+
+    @ParameterizedTest
+    @EnumSource(OtelPlugin.Mode.class)
+    void onOperationEnd_suppressesReplayTerminalStep_whilePreservingFreshStepAndExternalCompletions(
+            OtelPlugin.Mode mode) {
+        var spanExporter = InMemorySpanExporter.create();
+        var factory = OtelPlugin.factory(
+                mode,
+                SdkTracerProvider.builder().addSpanProcessor(SimpleSpanProcessor.create(spanExporter)),
+                OtelPluginConfig.builder()
+                        .contextExtractor(() -> null)
+                        .enableMdc(false)
+                        .build());
+        var arn = "arn:aws:lambda:us-east-1:123456789012:function:test:exec-unit";
+        var plugin = factory.createPlugin(new InvocationInfo("req-2", arn, false, Instant.now()));
+        plugin.onInvocationStart(new InvocationInfo("req-2", arn, false, Instant.now()));
+
+        plugin.onOperationEnd(endInfo("op-step-replay", "replayed-step", "STEP", true));
+        plugin.onOperationEnd(endInfo("op-step-fresh", "fresh-step", "STEP", false));
+        for (var type : List.of("WAIT", "CALLBACK", "CHAINED_INVOKE")) {
+            plugin.onOperationEnd(endInfo("op-" + type, "replayed-" + type, type, true));
+        }
+        plugin.onInvocationEnd(new InvocationEndInfo("req-2", arn, false, InvocationStatus.SUCCEEDED, null));
+
+        var spans = spanExporter.getFinishedSpanItems();
+        assertEquals(
+                7,
+                spans.size(),
+                "Expected execution root + Workflow + Invocation + fresh-step + 3 replayed non-STEP spans");
+        assertEquals(
+                0,
+                spans.stream().filter(s -> "replayed-step".equals(s.getName())).count());
+        assertEquals(
+                1, spans.stream().filter(s -> "fresh-step".equals(s.getName())).count());
+        assertEquals(
+                1,
+                spans.stream().filter(s -> "replayed-WAIT".equals(s.getName())).count());
+        assertEquals(
+                1,
+                spans.stream()
+                        .filter(s -> "replayed-CALLBACK".equals(s.getName()))
+                        .count());
+        assertEquals(
+                1,
+                spans.stream()
+                        .filter(s -> "replayed-CHAINED_INVOKE".equals(s.getName()))
+                        .count());
+    }
+
+    private static OperationEndInfo endInfo(String id, String name, String type, boolean isReplay) {
+        var now = Instant.now();
+        return new OperationEndInfo(id, name, type, type, null, now, now, "SUCCEEDED", null, isReplay, null, null);
     }
 
     private static void assertExecutionInstancesAreDistinct(DurableExecutionPluginFactory factory) {

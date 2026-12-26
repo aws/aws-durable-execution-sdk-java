@@ -88,6 +88,20 @@ final class OtelPluginSupport {
         return provider == null || provider.getSampler().getClass().getName().equals(DurableSampler.class.getName());
     }
 
+    /**
+     * Suppresses OTel span export for an already-terminal {@code STEP} replayed with {@code isReplay=true}.
+     *
+     * <p>{@code UpdatedOperationIds} tracks changes since the previous <em>successful</em> invocation, so a
+     * {@code STEP} that completed in an invocation that subsequently failed still arrives with {@code isReplay=true} on
+     * retry. Replay state does not establish whether the prior invocation observed the checkpoint response or exported
+     * its span, so under best-effort delivery an unobserved terminal checkpoint can leave a missing operation span.
+     * Unlike {@code WAIT}, {@code CALLBACK}, and {@code CHAINED_INVOKE}, a {@code STEP} cannot complete externally
+     * while suspended, so its replay end event must not produce another operation span.
+     */
+    static boolean shouldIgnoreReplayEnd(OperationEndInfo info) {
+        return info.isReplay() && "STEP".equals(info.type());
+    }
+
     /** Terminal backend status and exception details are independent telemetry signals. */
     static void applyOperationStatus(Span span, OperationEndInfo info) {
         applyOperationStatus(span, info, null);

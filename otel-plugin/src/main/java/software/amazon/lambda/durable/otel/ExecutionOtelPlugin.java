@@ -508,6 +508,7 @@ public final class ExecutionOtelPlugin implements DurableExecutionPlugin {
     public void onOperationEnd(OperationEndInfo info) {
         if (disabled()) return;
         if (info.id() == null) return;
+        if (OtelPluginSupport.shouldIgnoreReplayEnd(info)) return;
 
         // Start and end the operation's single span here, using its deterministic span ID and linking to the
         // invocation that completed it. This covers operations that ran in this invocation and ones resumed from an
