@@ -66,7 +66,7 @@ jobs:
         timeout-minutes: 10
         run: mvn -B -q -pl lmi-tests -am package -DskipTests
       - name: Configure AWS credentials for deployment
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.TEST_ROLE_ARN }}
           role-session-name: java-lmi-e2e-deploy
@@ -76,7 +76,7 @@ jobs:
         timeout-minutes: 35
         run: python3 lmi-tests/cloud_suite.py deploy --stack-name "$LMI_STACK_NAME" --run-id "${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
       - name: Refresh AWS credentials for assertions
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.TEST_ROLE_ARN }}
           role-session-name: java-lmi-e2e-test
@@ -87,7 +87,7 @@ jobs:
         run: python3 -u lmi-tests/cloud_suite.py test --cloud-enabled
       - name: Refresh AWS credentials for evidence collection
         if: always() && hashFiles('lmi-tests/artifacts/manifest.json') != ''
-        uses: aws-actions/configure-aws-credentials@45666896f5d8e0f10ae255413f3a4cdd03bdc8f5 # v6.3.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ secrets.TEST_ROLE_ARN }}
           role-session-name: java-lmi-e2e-collect
