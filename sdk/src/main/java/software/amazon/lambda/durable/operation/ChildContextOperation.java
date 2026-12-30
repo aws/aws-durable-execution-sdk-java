@@ -52,6 +52,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     private static final int LARGE_RESULT_THRESHOLD = 256 * 1024;
 
     private final Function<DurableContext, T> function;
+    private DurableContextImpl executedChildContext;
     private final AtomicBoolean replayChildren = new AtomicBoolean(false);
     private final AtomicReference<DeserializedOperationResult<T>> cachedOperationResult = new AtomicReference<>(null);
 
@@ -132,6 +133,7 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
             // we notify the parent BEFORE closing the child context. This ensures the parent
             // can trigger the next queued branch while the current child context is still valid.
             var childContext = getContext().createChildContext(contextId, getName(), isVirtual);
+            executedChildContext = childContext;
             DurableContextImpl.setCurrentContext(childContext);
             try (var ignored = DurableLogger.attachContext()) {
                 try {
@@ -227,6 +229,27 @@ public class ChildContextOperation<T> extends SerializableDurableOperation<T> {
     @Override
     public T get() {
         var op = waitForOperationCompletion();
+        // A virtual context has no record and runs again in every invocation, so its result is new only if its body did
+        // something new. Any other child is new if its completion was recorded during this invocation. A branch left
+        // behind by a finished parallel or map is never recorded as completed.
+        var resultIsNew = isVirtual
+                ? executedChildContext != null && executedChildContext.hasNewWork()
+                : isTerminalStatus(op.status()) && !executionManager.wasCompletedAtInvocationStart(getOperationId());
+        if (resultIsNew) {
+            moveConsumerToExecutionMode();
+        }
+        return readResult(op);
+    }
+
+    /**
+     * Returns the result to the coordinator of a map or parallel. The coordinator is not user code, and the current
+     * context of its pool thread can be left over from another handler, so no context leaves replay.
+     */
+    T getForCoordinator() {
+        return readResult(waitForOperationCompletion());
+    }
+
+    private T readResult(Operation op) {
         if (cachedOperationResult.get() != null) {
             // we have a result, just return it directly
             return cachedOperationResult.get().get();

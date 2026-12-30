@@ -560,7 +560,7 @@ class ConcurrencyOperationTest {
         }
 
         @Override
-        public R get() {
+        R getForCoordinator() {
             return null;
         }
 

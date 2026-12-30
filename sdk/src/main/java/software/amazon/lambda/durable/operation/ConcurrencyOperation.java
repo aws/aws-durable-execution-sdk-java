@@ -306,7 +306,7 @@ public abstract class ConcurrencyOperation<T> extends SerializableDurableOperati
         // Evaluate child result outside the lock — child.get() may block waiting for a checkpoint response.
         logger.debug("OnItemComplete called by {}, Id: {}", child.getName(), child.getOperationId());
         try {
-            child.get();
+            child.getForCoordinator();
             logger.debug("Result succeeded - {}", child.getName());
             state.succeededCount++;
         } catch (Throwable e) {

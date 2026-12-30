@@ -17,6 +17,7 @@ import software.amazon.awssdk.services.lambda.model.OperationStatus;
 import software.amazon.awssdk.services.lambda.model.OperationType;
 import software.amazon.awssdk.services.lambda.model.OperationUpdate;
 import software.amazon.lambda.durable.DurableFuture;
+import software.amazon.lambda.durable.context.BaseContext;
 import software.amazon.lambda.durable.context.DurableContextImpl;
 import software.amazon.lambda.durable.exception.DurableOperationException;
 import software.amazon.lambda.durable.exception.IllegalDurableOperationException;
@@ -163,9 +164,7 @@ public abstract class BaseDurableOperation {
 
                 replay(existing);
             } else {
-                if (durableContext.isReplaying()) {
-                    this.durableContext.setExecutionMode();
-                }
+                durableContext.setExecutionMode();
                 // Fire onOperationStart plugin hook (first execution, no existing operation)
                 fireOnOperationStart(null);
                 start();
@@ -261,7 +260,26 @@ public abstract class BaseDurableOperation {
                 throw terminateExecutionWithIllegalDurableOperationException(
                         String.format("%s operation not found: %s", getType(), getOperationId()));
             }
+            // An operation that was not finished when the invocation started (a retried step, or a wait, callback or
+            // invoke still in progress) completed during this invocation, so its result is new. An operation that was
+            // already finished is new only if it completed while the execution was suspended.
+            var resultIsNew = !executionManager.wasCompletedAtInvocationStart(getOperationId())
+                    || executionManager.isOperationUpdatedSinceLastInvocation(getOperationId());
+            // Child contexts have their own rule, see ChildContextOperation#get.
+            if (resultIsNew && !(this instanceof ChildContextOperation)) {
+                moveConsumerToExecutionMode();
+            }
             return op;
+        }
+    }
+
+    /**
+     * Takes the context that reads a new result out of replay. That context can differ from the operation's owner when
+     * a future crosses contexts. Call it only on the thread of the user code that reads the result.
+     */
+    protected void moveConsumerToExecutionMode() {
+        if (BaseContext.getCurrentContext() instanceof DurableContextImpl consumer) {
+            consumer.setExecutionMode();
         }
     }
 
