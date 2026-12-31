@@ -21,3 +21,16 @@ var futureB = ctx.runInChildContextAsync("branch-b", String.class, child -> {
 // Wait for all child contexts to complete
 var results = DurableFuture.allOf(futureA, futureB);
 ```
+
+### Labelling a Child Context
+
+Set `subType` to tell a composed operation apart from other child contexts in execution history and plugins:
+
+```java
+var orderId = ctx.runInChildContext("order", String.class, child -> placeOrder(child),
+    RunInChildContextConfig.builder()
+        .subType("Order")
+        .build());
+```
+
+See [Operation Subtypes](steps.md#operation-subtypes) for the allowed values and the effect on executions in progress.

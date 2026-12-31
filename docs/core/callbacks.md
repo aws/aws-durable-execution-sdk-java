@@ -53,6 +53,7 @@ ctx.waitForCallback("approval", String.class, (callbackId, stepCtx) -> sendAppro
 | `timeout()` | Maximum duration to wait for the callback to complete |
 | `heartbeatTimeout()` | Maximum duration between heartbeat signals from the external system |
 | `serDes()` | Custom SerDes for deserializing callback results (e.g., encryption, custom formats) |
+| `subType()` | Label recorded in execution history and passed to plugins. See [Operation Subtypes](steps.md#operation-subtypes) |
 
 #### Callback Exceptions
 

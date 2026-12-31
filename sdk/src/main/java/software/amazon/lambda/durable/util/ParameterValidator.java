@@ -11,6 +11,7 @@ import java.util.LinkedHashSet;
 import java.util.Set;
 import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 
 /**
  * Utility class for validating input parameters in the Durable Execution SDK.
@@ -21,6 +22,7 @@ public final class ParameterValidator {
 
     private static final long MIN_DURATION_SECONDS = 1;
     public static final int MAX_OPERATION_NAME_LENGTH = 256;
+    private static final Pattern SUB_TYPE_PATTERN = Pattern.compile("[a-zA-Z0-9_-]{1,32}");
 
     private ParameterValidator() {
         // Utility class - prevent instantiation
@@ -109,6 +111,22 @@ public final class ParameterValidator {
                 throw new IllegalArgumentException(
                         "Operation name must contain only printable ASCII characters, got: " + name);
             }
+        }
+    }
+
+    /**
+     * Validates a custom operation subtype against the limits of the durable execution service.
+     *
+     * @param subType the subtype to validate, or null or empty to use the default
+     * @throws IllegalArgumentException if the service would reject the subtype
+     */
+    public static void validateSubType(String subType) {
+        if (subType == null || subType.isEmpty()) {
+            return;
+        }
+        if (!SUB_TYPE_PATTERN.matcher(subType).matches()) {
+            throw new IllegalArgumentException(
+                    "Operation subType must be 1 to 32 characters from [a-zA-Z0-9-_], got: " + subType);
         }
     }
 
